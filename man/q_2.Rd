@@ -52,8 +52,10 @@ The integration limits for Term 2 depend on three cases:
 - x0 < x_cut <= x: integrate from x0 to x_cut.
 - x0 <= x < x_cut: integrate from x0 to x.
 
-Each element of x is processed iteratively because the upper integration
-limit varies. If integrate() fails for a given x value, NA is returned.
+Each unique upper integration limit is evaluated once via integrate() and
+reused across matching elements of x (for example, all ages x >= x_cut
+share the upper limit x_cut). If integrate() fails for a given limit, NA
+is returned for the corresponding element(s).
 }
 \examples{
 b_siler <- c(0.175, 1.40, 0.00368, 38.1, 0.0917)

@@ -184,6 +184,45 @@ p_11 <- function(x, k1, b_siler, x0 = 0, x_cut = Inf) {
   return(S12_x0_x * S13_x0_x)
 }
 
+#' Evaluate an integral from a common lower bound to unique upper bounds
+#'
+#' Helper function that evaluates \code{stats::integrate(integrand_fn, lower, u, ...)}
+#' once for each unique value \code{u} in \code{upper_vect} and maps the results
+#' back to all positions of \code{upper_vect}. If \code{integrate()} fails for a
+#' given upper bound, \code{NA_real_} is returned for all matching positions.
+#'
+#' @param integrand_fn Function to integrate
+#' @param lower Common scalar lower integration bound
+#' @param upper_vect Numeric vector of upper integration bounds
+#' @param ... Additional arguments passed to \code{integrand_fn}
+#'
+#' @return Numeric vector of integral values with the same length as \code{upper_vect}
+#'
+#' @keywords internal
+integrate_unique_upper <- function(integrand_fn, lower, upper_vect, ...) {
+  if (length(upper_vect) == 0) {
+    return(numeric(0))
+  }
+  unique_upper <- unique(upper_vect)
+  unique_integrals <- numeric(length(unique_upper))
+
+  for (j in seq_along(unique_upper)) {
+    unique_integrals[j] <- tryCatch(
+      integrate(
+        integrand_fn,
+        lower = lower,
+        upper = unique_upper[j],
+        ...
+      )$value,
+      error = function(e) {
+        return(NA_real_)
+      }
+    )
+  }
+
+  return(unique_integrals[match(upper_vect, unique_upper)])
+}
+
 #' Integrand for p_12 calculation
 #'
 #' Helper function for computing the integral in p_12(x0, x).
@@ -239,9 +278,9 @@ p_12_integrand <- function(y, x0, k1, k2, b_siler) {
 #' of exp(-k1 * (y - x0)) * [S_13(x0, y)]^(1 - k2) dy
 #'
 #' The integral is computed numerically using R's integrate() function. Each
-#' element of x may have a different upper integration limit (min(x_cut, x[i])),
-#' so the integral must be evaluated iteratively. If integrate() fails for a
-#' given x value, NA is returned for that element.
+#' unique upper integration limit (min(x_cut, x[i])) is evaluated once and
+#' reused across matching elements of x. If integrate() fails for a given
+#' upper limit, NA is returned for the corresponding element(s).
 #'
 #' @examples
 #' b_siler <- c(0.175, 1.40, 0.00368, 38.1, 0.0917)
@@ -291,37 +330,23 @@ p_12 <- function(x, k1, k2, b_siler, x0 = 0, x_cut = Inf) {
   S13_x0_x <- ssiler(x_to_process, b_siler, x0 = x0)
   S13_x0_x_k2 <- S13_x0_x^k2
   
-  # Compute integrals (this part must be done iteratively since 
-  # each x value has a different upper limit)
+  # Compute integrals once per unique upper limit, then map back to all indices
   indices_to_process <- which(!no_transition)
-  for (i in seq_along(indices_to_process)) {
-    idx <- indices_to_process[i]
-    upper_limit <- upper_limits[idx]
-    
-    # Compute the integral from x0 to upper_limit
-    integral_result <- tryCatch(
-      integrate(
-        p_12_integrand,
-        lower = x0,
-        upper = upper_limit,
-        x0 = x0,
-        k1 = k1,
-        k2 = k2,
-        b_siler = b_siler
-      )$value,
-      error = function(e) {
-        # Silently return NA - caller handles this
-        return(NA)
-      }
-    )
-    
-    if (is.na(integral_result)) {
-      result[idx] <- NA
-    } else {
-      result[idx] <- k1 * S13_x0_x_k2[i] * integral_result
-    }
-  }
-  
+  integrals <- integrate_unique_upper(
+    integrand_fn = p_12_integrand,
+    lower = x0,
+    upper_vect = upper_limits[indices_to_process],
+    x0 = x0,
+    k1 = k1,
+    k2 = k2,
+    b_siler = b_siler
+  )
+
+  is_na_int <- is.na(integrals)
+  ok <- !is_na_int
+  result[indices_to_process[ok]] <- k1 * S13_x0_x_k2[ok] * integrals[ok]
+  result[indices_to_process[is_na_int]] <- NA_real_
+
   return(result)
 }
 
@@ -563,8 +588,10 @@ q_2_integrand <- function(y, x0, k1, k2, b_siler) {
 #' - x0 < x_cut <= x: integrate from x0 to x_cut.
 #' - x0 <= x < x_cut: integrate from x0 to x.
 #'
-#' Each element of x is processed iteratively because the upper integration
-#' limit varies. If integrate() fails for a given x value, NA is returned.
+#' Each unique upper integration limit is evaluated once via integrate() and
+#' reused across matching elements of x (for example, all ages x >= x_cut
+#' share the upper limit x_cut). If integrate() fails for a given limit, NA
+#' is returned for the corresponding element(s).
 #'
 #' @examples
 #' b_siler <- c(0.175, 1.40, 0.00368, 38.1, 0.0917)
@@ -591,69 +618,45 @@ q_2 <- function(x, w, k1, k2, b_siler, x0 = 0, x_cut = Inf) {
     w <- calc_weights(x0, k1, k2, b_siler, x_cut)
   }
   
-  w1 <- w[1]
-  w2 <- w[2]
-  
-  # Initialize result vector
-  result <- numeric(length(x))
-  
-  # Common terms
+  w1 <- unname(w[1])
+  w2 <- unname(w[2])
+
+  # Common terms (ssiler(x0, ...) validates b_siler even when x is empty)
   S13_0_x0 <- ssiler(x0, b_siler, x0 = 0)
-  
-  # Process each x value
-  for (i in seq_along(x)) {
-    x_val <- x[i]
-    
-    # S_13 terms
-    S13_0_x <- ssiler(x_val, b_siler, x0 = 0)
-    S13_ratio_k2 <- (S13_0_x / S13_0_x0)^k2
-    
-    # First term: individuals already ill at x0
-    term1 <- w2 * S13_ratio_k2
-    
-    # Second term: individuals transitioning from well to ill
-    # Determine integration limits based on case
-    if (x_cut <= x0) {
-      # Case 1: no transitions possible
-      upper_limit <- x0  # No integration
-    } else if (x_val >= x_cut) {
-      # Case 2: integrate from x0 to x_cut
-      upper_limit <- x_cut
-    } else {
-      # Case 3: integrate from x0 to x
-      upper_limit <- x_val
-    }
-    
-    # Compute integral if there's a range to integrate over
-    if (upper_limit > x0) {
-      integral_result <- tryCatch(
-        integrate(
-          q_2_integrand,
-          lower = x0,
-          upper = upper_limit,
-          x0 = x0,
-          k1 = k1,
-          k2 = k2,
-          b_siler = b_siler
-        )$value,
-        error = function(e) {
-          # Silently return NA - caller (e.g., nll_usher3) handles this
-          return(NA)
-        }
+  if (length(x) == 0) {
+    return(numeric(0))
+  }
+  S13_0_x <- ssiler(x, b_siler, x0 = 0)
+  S13_ratio_k2 <- (S13_0_x / S13_0_x0)^k2
+
+  # First term: individuals already ill at x0 (as.vector strips names and dims)
+  term1 <- as.vector(w2 * S13_ratio_k2)
+  result <- term1
+
+  # Second term: individuals transitioning from well to ill
+  if (x_cut > x0) {
+    upper_limits <- pmin(x_cut, x)
+    active_idx <- which(upper_limits > x0)
+
+    if (length(active_idx) > 0) {
+      integrals <- integrate_unique_upper(
+        integrand_fn = q_2_integrand,
+        lower = x0,
+        upper_vect = upper_limits[active_idx],
+        x0 = x0,
+        k1 = k1,
+        k2 = k2,
+        b_siler = b_siler
       )
-      
-      if (is.na(integral_result)) {
-        result[i] <- NA
-      } else {
-        term2 <- w1 * k1 * (S13_0_x^k2) / S13_0_x0 * integral_result
-        result[i] <- term1 + term2
-      }
-    } else {
-      # No transitions, only term1
-      result[i] <- term1
+
+      is_na_int <- is.na(integrals)
+      ok <- !is_na_int
+      idx_ok <- active_idx[ok]
+      result[idx_ok] <- term1[idx_ok] + w1 * k1 * (S13_0_x[idx_ok]^k2) / S13_0_x0 * integrals[ok]
+      result[active_idx[is_na_int]] <- NA_real_
     }
   }
-  
+
   return(result)
 }
 

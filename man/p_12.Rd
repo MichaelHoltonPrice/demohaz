@@ -41,9 +41,9 @@ p_12(x0, x) = k1 * [S_13(x0, x)]^k2 * integral from x0 to min(x_cut, x)
 of exp(-k1 * (y - x0)) * [S_13(x0, y)]^(1 - k2) dy
 
 The integral is computed numerically using R's integrate() function. Each
-element of x may have a different upper integration limit (min(x_cut, x[i])),
-so the integral must be evaluated iteratively. If integrate() fails for a
-given x value, NA is returned for that element.
+unique upper integration limit (min(x_cut, x[i])) is evaluated once and
+reused across matching elements of x. If integrate() fails for a given
+upper limit, NA is returned for the corresponding element(s).
 }
 \examples{
 b_siler <- c(0.175, 1.40, 0.00368, 38.1, 0.0917)

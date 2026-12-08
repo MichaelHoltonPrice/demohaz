@@ -878,3 +878,101 @@ test_that("temper_and_tune_usher3 with x_cut = Inf and tune=TRUE works", {
   # Check that th equals exp(th_bar)
   expect_equal(results$th, exp(results$th_bar), tolerance = 1e-10)
 })
+
+test_that("p_12 and q_2 deduplicated integrals match scalar evaluations with finite x_cut and x0 > 0", {
+  k1 <- th0[1]
+  k2 <- th0[2]
+  b_siler <- th0[3:7]
+  x0 <- 1.5
+  x_cut <- 6
+  w <- calc_weights(x0 = x0, k1 = k1, k2 = k2, b_siler = b_siler, x_cut = x_cut)
+  x_vec <- c(1.5, 3.0, 10.0, 3.0, 6.0, 25.0, 6.0, 50.0, 10.0)
+
+  p12_vec <- p_12(x_vec, k1, k2, b_siler, x0 = x0, x_cut = x_cut)
+  p12_scalar <- vapply(x_vec, function(xi) p_12(xi, k1, k2, b_siler, x0 = x0, x_cut = x_cut), numeric(1))
+  expect_identical(p12_vec, p12_scalar)
+
+  q2_vec <- q_2(x_vec, w = w, k1 = k1, k2 = k2, b_siler = b_siler, x0 = x0, x_cut = x_cut)
+  q2_scalar <- vapply(x_vec, function(xi) q_2(xi, w = w, k1 = k1, k2 = k2, b_siler = b_siler, x0 = x0, x_cut = x_cut), numeric(1))
+  expect_identical(q2_vec, q2_scalar)
+})
+
+test_that("p_12 and q_2 deduplicated integrals match scalar evaluations with x_cut = Inf and x0 = 0", {
+  k1 <- th0[1]
+  k2 <- th0[2]
+  b_siler <- th0[3:7]
+  x_nocut <- c(0, 5, 20, 5, 40, 20, 0)
+
+  expect_identical(
+    p_12(x_nocut, k1, k2, b_siler, x0 = 0, x_cut = Inf),
+    vapply(x_nocut, function(xi) p_12(xi, k1, k2, b_siler, x0 = 0, x_cut = Inf), numeric(1))
+  )
+  expect_identical(
+    q_2(x_nocut, w = c(1, 0), k1 = k1, k2 = k2, b_siler = b_siler, x0 = 0, x_cut = Inf),
+    vapply(x_nocut, function(xi) q_2(xi, w = c(1, 0), k1 = k1, k2 = k2, b_siler = b_siler, x0 = 0, x_cut = Inf), numeric(1))
+  )
+})
+
+test_that("p_12 and q_2 deduplicated integrals handle x_cut <= x0 correctly", {
+  k1 <- th0[1]
+  k2 <- th0[2]
+  b_siler <- th0[3:7]
+  x_past <- c(8, 12, 8, 25)
+
+  expect_identical(p_12(x_past, k1, k2, b_siler, x0 = 8, x_cut = 6), rep(0, length(x_past)))
+  q2_past <- q_2(x_past, w = c(0.4, 0.6), k1 = k1, k2 = k2, b_siler = b_siler, x0 = 8, x_cut = 6)
+  q2_past_scalar <- vapply(x_past, function(xi) q_2(xi, w = c(0.4, 0.6), k1 = k1, k2 = k2, b_siler = b_siler, x0 = 8, x_cut = 6), numeric(1))
+  expect_identical(q2_past, q2_past_scalar)
+})
+
+test_that("p_12 and q_2 map NA back to all matching indices when repeated limits fail integration", {
+  k1 <- th0[1]
+  b_siler <- th0[3:7]
+  x_fail <- c(5, 120, 5, 120, 200, 0, 30)
+
+  p12_fail <- p_12(x_fail, k1, k2 = 60, b_siler, x0 = 0, x_cut = Inf)
+  p12_fail_scalar <- vapply(x_fail, function(xi) p_12(xi, k1, k2 = 60, b_siler, x0 = 0, x_cut = Inf), numeric(1))
+  expect_identical(p12_fail, p12_fail_scalar)
+  expect_true(anyNA(p12_fail))
+  expect_false(all(is.na(p12_fail)))
+
+  q2_fail <- q_2(x_fail, w = c(1, 0), k1 = k1, k2 = 60, b_siler = b_siler, x0 = 0, x_cut = Inf)
+  q2_fail_scalar <- vapply(x_fail, function(xi) q_2(xi, w = c(1, 0), k1 = k1, k2 = 60, b_siler = b_siler, x0 = 0, x_cut = Inf), numeric(1))
+  expect_identical(q2_fail, q2_fail_scalar)
+  expect_identical(is.na(q2_fail), is.na(p12_fail))
+})
+
+test_that("p_12 and q_2 strip names and matrix dimensions from outputs", {
+  k1 <- th0[1]
+  k2 <- th0[2]
+  b_siler <- th0[3:7]
+  x0 <- 1.5
+  x_cut <- 6
+  w <- calc_weights(x0 = x0, k1 = k1, k2 = k2, b_siler = b_siler, x_cut = x_cut)
+  b_named <- setNames(b_siler, c("b1", "b2", "b3", "b4", "b5"))
+  x_named <- c(age1 = 3, age2 = 10)
+
+  expect_null(names(p_12(x_named, k1, k2, b_named, x0 = x0, x_cut = x_cut)))
+  expect_null(names(q_2(x_named, w = w, k1 = k1, k2 = k2, b_siler = b_named, x0 = x0, x_cut = x_cut)))
+  expect_null(names(q_2(10, w = w, k1 = k1, k2 = k2, b_siler = b_named, x0 = x0, x_cut = x_cut)))
+
+  x_mat <- matrix(c(3, 6, 10, 20), nrow = 2)
+  expect_null(dim(p_12(x_mat, k1, k2, b_siler, x0 = x0, x_cut = x_cut)))
+  expect_null(dim(q_2(x_mat, w = w, k1 = k1, k2 = k2, b_siler = b_siler, x0 = x0, x_cut = x_cut)))
+})
+
+test_that("p_12 and q_2 handle empty x and still validate b_siler", {
+  k1 <- th0[1]
+  k2 <- th0[2]
+  b_siler <- th0[3:7]
+  x0 <- 1.5
+  x_cut <- 6
+  w <- calc_weights(x0 = x0, k1 = k1, k2 = k2, b_siler = b_siler, x_cut = x_cut)
+
+  expect_identical(p_12(numeric(0), k1, k2, b_siler, x0 = x0, x_cut = x_cut), numeric(0))
+  expect_identical(q_2(numeric(0), w = w, k1 = k1, k2 = k2, b_siler = b_siler, x0 = x0, x_cut = x_cut), numeric(0))
+  expect_error(
+    q_2(numeric(0), w = c(1, 0), k1 = k1, k2 = k2, b_siler = c(-0.1, b_siler[2:5]), x0 = 0, x_cut = x_cut),
+    "No element of b can be negative"
+  )
+})
