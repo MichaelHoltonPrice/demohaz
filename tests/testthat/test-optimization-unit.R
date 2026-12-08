@@ -734,6 +734,20 @@ test_that("do_mh_sampling_at_temp works", {
     "save_theta should not be input for continuing chains."
   )
 
+  # Default save_theta (NA -> FALSE) should run without error and omit theta_mat
+  expect_error(
+    chain_nosave <- do_mh_sampling_at_temp(x0_scalar,
+                                           neg_log_cost_func=unnorm_neg_log_gauss_dens,
+                                           num_samp=20,
+                                           temp=2,
+                                           prop_scale=0.1,
+                                           mu=mu_scalar,
+                                           invCovMat=invCovMat_scalar),
+    NA
+  )
+  expect_false(chain_nosave$save_theta)
+  expect_false("theta_mat" %in% names(chain_nosave))
+
 })
 
 # This is a monolithic set of tests, but it's probably not worth the coding

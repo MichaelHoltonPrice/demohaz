@@ -395,7 +395,7 @@ do_mh_sampling_at_temp <- function(init,
     # is NA so we can ensure that the user has not over-ridden the value for
     # continuing chains.
     if(is.na(save_theta)) {
-      save_theta <- False
+      save_theta <- FALSE
     }
 
     # For a new chain, calculate the starting negative log-likelihood and set
