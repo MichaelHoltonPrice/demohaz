@@ -283,6 +283,15 @@ test_that("length mismatches and removed use_gompertz throw clear errors with hi
     "`use_gompertz` has been removed"
   )
 
+  # 7-element th0 with NA only in an inactive slot is still rejected before subsetting
+  th0_inactive_na <- th_siler
+  th0_inactive_na[3] <- NA_real_
+  expect_error(
+    temper_and_tune_usher3(th0_inactive_na, x = x, ill = ill,
+                           mortality_model = "gompertz"),
+    "th0 must be numeric without NA"
+  )
+
   # Wrong th0 length for pure Gompertz (neither 4 nor 7)
   expect_error(
     temper_and_tune_usher3(th_gm, x = x, ill = ill, mortality_model = "gompertz"),
@@ -366,6 +375,14 @@ test_that("usher3_errors tests b3 = 0 one-sided cleanly at an interior Gompertz-
     num_cyc = 3, samps_per_cyc = 5, tune = TRUE,
     control = list(maxit = 2000, reltol = 1e-12, abstol = 1e-12)
   )
+  expect_equal(fit_gm$optim_result$convergence, 0)
+  # Derivative-free Nelder-Mead with reltol = 1e-12 on NLL ~ 1e3 stops once
+  # |grad| ~ sqrt(2 * H * reltol * NLL) ~ 1e-3
+  grad_gm_log <- usher3_gradient(
+    fit_gm$th_bar, samp_gm$x, samp_gm$ill, x_cut = 6,
+    log_transform = TRUE, mortality_model = "gompertz_makeham"
+  )
+  expect_lt(max(abs(grad_gm_log)), 1e-2)
 
   err_gm <- usher3_errors(fit_gm$th, samp_gm$x, samp_gm$ill, x_cut = 6,
                           mortality_model = "gompertz_makeham")
@@ -394,6 +411,61 @@ test_that("usher3_errors tests b3 = 0 one-sided cleanly at an interior Gompertz-
   expect_true(is.na(err_gm_log["log_b3", "z"]))
   expect_true(is.na(err_gm_log["log_b3", "pval"]))
   expect_true(is.finite(err_gm_log["log_k2", "pval"]))
+
+  # Exact boundary b3 = 0 under "gompertz_makeham" produces NaN SEs (as finite
+  # differences cross 0) without crashing, while keeping untested rows as NA
+  th_b3_zero <- c(fit_gm$th[1:2], 0, fit_gm$th[4:5])
+  err_b3_zero <- suppressWarnings(
+    usher3_errors(th_b3_zero, samp_gm$x, samp_gm$ill, x_cut = 6,
+                  mortality_model = "gompertz_makeham")
+  )
+  expect_true(all(is.nan(err_b3_zero$StandErr)))
+  expect_true(all(is.nan(c(err_b3_zero["k2", "z"], err_b3_zero["b3", "z"]))))
+  expect_true(all(is.na(err_b3_zero[c("k1", "b4", "b5"), "against"])))
+  expect_true(all(is.na(err_b3_zero[c("k1", "b4", "b5"), "z"]) &
+                    !is.nan(err_b3_zero[c("k1", "b4", "b5"), "z"])))
+})
+
+test_that("usher3_errors computes exact z-scores at k2 = 1 and negative z for k2 < 1", {
+  # Simulate at k2 = 1.0 so H is positive definite right at the null point
+  set.seed(2026)
+  th_at_null <- c(0.25, 1.0, 45.0, 0.06)
+  samp_null <- sample_usher3(300, th_at_null, dx = 0.01, xmax = 120,
+                             x_cut = 6, mortality_model = "gompertz")
+  err_null_nat <- usher3_errors(th_at_null, samp_null$x, samp_null$ill, x_cut = 6,
+                                mortality_model = "gompertz")
+  expect_true(all(is.finite(err_null_nat$StandErr) & err_null_nat$StandErr > 0))
+  expect_equal(err_null_nat["k2", "z"], 0)
+  expect_equal(err_null_nat["k2", "pval"], 1)
+
+  # Simulate at k2 = 0.7 < 1: z must be negative and match (Estimate - against) / StandErr
+  set.seed(777)
+  th_below_one <- c(0.25, 0.7, 45.0, 0.06)
+  samp_low <- sample_usher3(250, th_below_one, dx = 0.01, xmax = 120,
+                            x_cut = 6, mortality_model = "gompertz")
+  err_low_nat <- usher3_errors(th_below_one, samp_low$x, samp_low$ill, x_cut = 6,
+                               mortality_model = "gompertz")
+  expect_lt(err_low_nat["k2", "z"], 0)
+  expect_equal(
+    err_low_nat["k2", "z"],
+    (0.7 - 1) / err_low_nat["k2", "StandErr"]
+  )
+  expect_equal(
+    err_low_nat["k2", "pval"],
+    2 * pnorm(-abs((0.7 - 1) / err_low_nat["k2", "StandErr"]))
+  )
+
+  err_low_log <- usher3_errors(log(th_below_one), samp_low$x, samp_low$ill, x_cut = 6,
+                               log_transform = TRUE, mortality_model = "gompertz")
+  expect_lt(err_low_log["log_k2", "z"], 0)
+  expect_equal(
+    err_low_log["log_k2", "z"],
+    log(0.7) / err_low_log["log_k2", "StandErr"]
+  )
+  expect_equal(
+    err_low_log["log_k2", "pval"],
+    2 * pnorm(-abs(log(0.7) / err_low_log["log_k2", "StandErr"]))
+  )
 })
 
 test_that("sample_usher3 with fixed seed gives identical draws to expanded Siler vector", {
@@ -441,6 +513,34 @@ test_that("temper_and_tune_usher3 supports mortality_model = 'gompertz' and yiel
   expect_equal(fit_def$th0, default_th0[c(1, 2, 6, 7)])
   expect_equal(length(fit_def$th), 4)
 
+  # Legacy fn_plot callback signature without `mortality_model` in formals works
+  plot_calls <- list()
+  legacy_fn_plot <- function(th_bar, x, ill, x_cut) {
+    plot_calls[[length(plot_calls) + 1L]] <<- list(
+      len = length(th_bar), n_x = length(x), n_ill = length(ill), x_cut = x_cut
+    )
+  }
+  invisible(capture.output({
+    fit_plot <- temper_and_tune_usher3(
+      th0 = th_true_gomp, x = samp$x, ill = samp$ill,
+      x_cut = 6, mortality_model = "gompertz",
+      fn_plot = legacy_fn_plot, verbose = TRUE, report_period = 1,
+      num_cyc = 2, samps_per_cyc = 3, tune = FALSE
+    )
+  }))
+  expect_gte(length(plot_calls), 3L)
+  expect_true(all(vapply(plot_calls, function(item) item$len == 4L, logical(1))))
+  # Returned obj_fun works both without and with an explicit mortality_model
+  expect_identical(
+    fit_plot$obj_fun(log(th_true_gomp), x = samp$x, ill = samp$ill, x_cut = 6),
+    nll_usher3(th_true_gomp, samp$x, samp$ill, x_cut = 6, mortality_model = "gompertz")
+  )
+  expect_identical(
+    fit_plot$obj_fun(log(th_true_gomp), x = samp$x, ill = samp$ill, x_cut = 6,
+                     mortality_model = "gompertz"),
+    nll_usher3(th_true_gomp, samp$x, samp$ill, x_cut = 6, mortality_model = "gompertz")
+  )
+
   # Full fit with Nelder-Mead tuning starting from jittered 4-vector
   th_start <- th_true_gomp * c(0.8, 1.15, 0.9, 1.1)
   fit_gomp <- temper_and_tune_usher3(
@@ -452,6 +552,12 @@ test_that("temper_and_tune_usher3 supports mortality_model = 'gompertz' and yiel
   expect_equal(fit_gomp$mortality_model, "gompertz")
   expect_equal(length(fit_gomp$th), 4)
   expect_false(anyNA(fit_gomp$th))
+  expect_equal(fit_gomp$optim_result$convergence, 0)
+  grad_gomp_log <- usher3_gradient(
+    fit_gomp$th_bar, samp$x, samp$ill, x_cut = 6,
+    log_transform = TRUE, mortality_model = "gompertz"
+  )
+  expect_lt(max(abs(grad_gomp_log)), 1e-2)
 
   # Hessian at the pure-Gompertz MLE is finite and invertible, yielding positive real SEs
   H_nat <- usher3_hessian(fit_gomp$th, samp$x, samp$ill, x_cut = 6,

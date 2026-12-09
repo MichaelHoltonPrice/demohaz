@@ -55,14 +55,16 @@ Calculate standard errors, z-scores, and p-values for the Usher 3 model
 active parameters from the observed Fisher information matrix evaluated at
 the input estimate \eqn{\hat{\theta}}{theta_hat}:
 \eqn{\mathrm{SE} = \sqrt{\mathrm{diag}(H(\hat{\theta})^{-1})}}{SE = sqrt(diag(solve(H)))},
-where \eqn{H}{H} is the Hessian of the negative log-likelihood. Whenever the
-true population parameters lie in the interior of the parameter space,
-\code{StandErr} provides valid asymptotic standard errors for local
-uncertainty around \eqn{\hat{\theta}}{theta_hat}.
+where \eqn{H}{H} is the Hessian of the negative log-likelihood. When
+evaluated at the MLE for an identifiable interior true parameter vector
+(with positive-definite Fisher information), \code{StandErr} provides valid
+asymptotic standard errors for local uncertainty around
+\eqn{\hat{\theta}}{theta_hat}.
 
 Unlike standard errors, a Wald p-value tests a specific null hypothesis
-\eqn{H_0: \theta_j = \theta_{j,0}}{H0: theta_j = theta_{j,0}} and therefore
-requires a tractable sampling distribution for
+\eqn{H_0: \theta_j = \theta_{j,0}}{H0: theta_j = theta_{j,0}}, which
+requires both a substantively meaningful, unit-invariant null value and a
+tractable sampling distribution for
 \eqn{z_j = (\hat{\theta}_j - \theta_{j,0}) / \mathrm{SE}(\hat{\theta}_j)}{z_j = (theta_hat_j - theta_{j,0}) / SE(theta_hat_j)}
 \emph{when data are generated under \eqn{H_0}{H0}}. Consequently, Wald
 z-scores and p-values are computed only for:
@@ -82,12 +84,12 @@ z-scores and p-values are computed only for:
     finite-difference steps in \code{\link{usher3_hessian}} can cross zero
     (and away from an MLE, \eqn{H}{H} may not be positive definite), causing
     \code{StandErr} to be \code{NaN} for \code{b3} and potentially other rows
-    including \code{k2}. When an estimate sits on the \eqn{b_3 = 0}{b3 = 0}
-    boundary (which is consistent with \eqn{H_0}{H0}), refit with
-    \code{mortality_model = "gompertz"} or compare
-    \code{"gompertz_makeham"} and \code{"gompertz"} via a likelihood-ratio
-    test. On the log scale, \code{log_b3} is \code{NA} because
-    \eqn{b_3 = 0}{b3 = 0} maps to \eqn{-\infty}{-Inf}.
+    including \code{k2}. When fitting \code{"gompertz_makeham"} and the
+    estimate sits on the \eqn{b_3 = 0}{b3 = 0} boundary (which is consistent
+    with \eqn{H_0}{H0}), refit with \code{mortality_model = "gompertz"} or
+    compare \code{"gompertz_makeham"} and \code{"gompertz"} via a
+    likelihood-ratio test. On the log scale, \code{log_b3} is \code{NA}
+    because \eqn{b_3 = 0}{b3 = 0} maps to \eqn{-\infty}{-Inf}.
 }
 All other rows have \code{against = NA} (so \code{sideAdj = NA},
 \code{z = NA}, and \code{pval = NA}); see \emph{Asymptotic justification}
@@ -134,11 +136,13 @@ Theorem 2 expands the log-likelihood to second order around
 \eqn{\sqrt{n}(\hat{\theta}_n - \theta_0)}{sqrt(n) * (theta_hat_n - theta_0)}
 converges in distribution to
 \eqn{\mathcal{N}(0, I_1(\theta_0)^{-1})}{N(0, I_1(theta_0)^(-1))} at an
-interior null (\code{k2 = 1}), or to its projection onto
+interior null (\code{k2 = 1}), or to its projection (in the
+Fisher-information metric \eqn{I_1(\theta_0)}{I_1(theta_0)}) onto
 \eqn{\{\theta_j \ge 0\}}{{theta_j >= 0}} when one parameter lies on the
 boundary and all \eqn{p - 1}{p - 1} nuisance parameters lie in the interior
-(\code{b3 = 0}, Self & Liang's Case 5); and Theorem 1 together with uniform
-convergence from (a)--(b) gives
+(\code{b3 = 0}, Self & Liang's Case 2 for the estimator limit; Case 5 gives
+the corresponding likelihood-ratio limit); and Theorem 1 together with
+uniform convergence from (a)--(b) gives
 \eqn{H(\hat{\theta}_n) / n \to I_1(\theta_0)}{H(theta_hat_n) / n -> I_1(theta_0)}
 in probability.
 
@@ -148,7 +152,7 @@ Across the remaining Usher 3 parameters, examine assumptions (a)--(c):
     \eqn{h_{13}(x)}{h13(x)} additively, the log-likelihood extends smoothly
     to slightly negative \eqn{b_3 > -b_5 e^{-b_4 b_5}}{b3 > -b5 * exp(-b4 * b5)},
     and all other active parameters remain identifiable, satisfying (a)--(c)
-    (Case 5). Under \eqn{H_0}{H0},
+    (Cases 2 and 5). Under \eqn{H_0}{H0},
     \eqn{z \to \max(\mathcal{N}(0, 1), 0)}{z -> max(N(0, 1), 0)}, validating
     \code{pnorm(-z)} for \eqn{z > 0}{z > 0} (the Wald counterpart of the
     50:50 mixture of \eqn{\chi^2_0}{chi^2_0} and \eqn{\chi^2_1}{chi^2_1} for

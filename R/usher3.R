@@ -1271,14 +1271,16 @@ nll_usher3_log_hessian_wrapper <- function(paramVect, ageVect, illVect, x0 = 0,
 #' active parameters from the observed Fisher information matrix evaluated at
 #' the input estimate \eqn{\hat{\theta}}{theta_hat}:
 #' \eqn{\mathrm{SE} = \sqrt{\mathrm{diag}(H(\hat{\theta})^{-1})}}{SE = sqrt(diag(solve(H)))},
-#' where \eqn{H}{H} is the Hessian of the negative log-likelihood. Whenever the
-#' true population parameters lie in the interior of the parameter space,
-#' \code{StandErr} provides valid asymptotic standard errors for local
-#' uncertainty around \eqn{\hat{\theta}}{theta_hat}.
+#' where \eqn{H}{H} is the Hessian of the negative log-likelihood. When
+#' evaluated at the MLE for an identifiable interior true parameter vector
+#' (with positive-definite Fisher information), \code{StandErr} provides valid
+#' asymptotic standard errors for local uncertainty around
+#' \eqn{\hat{\theta}}{theta_hat}.
 #'
 #' Unlike standard errors, a Wald p-value tests a specific null hypothesis
-#' \eqn{H_0: \theta_j = \theta_{j,0}}{H0: theta_j = theta_{j,0}} and therefore
-#' requires a tractable sampling distribution for
+#' \eqn{H_0: \theta_j = \theta_{j,0}}{H0: theta_j = theta_{j,0}}, which
+#' requires both a substantively meaningful, unit-invariant null value and a
+#' tractable sampling distribution for
 #' \eqn{z_j = (\hat{\theta}_j - \theta_{j,0}) / \mathrm{SE}(\hat{\theta}_j)}{z_j = (theta_hat_j - theta_{j,0}) / SE(theta_hat_j)}
 #' \emph{when data are generated under \eqn{H_0}{H0}}. Consequently, Wald
 #' z-scores and p-values are computed only for:
@@ -1298,12 +1300,12 @@ nll_usher3_log_hessian_wrapper <- function(paramVect, ageVect, illVect, x0 = 0,
 #'     finite-difference steps in \code{\link{usher3_hessian}} can cross zero
 #'     (and away from an MLE, \eqn{H}{H} may not be positive definite), causing
 #'     \code{StandErr} to be \code{NaN} for \code{b3} and potentially other rows
-#'     including \code{k2}. When an estimate sits on the \eqn{b_3 = 0}{b3 = 0}
-#'     boundary (which is consistent with \eqn{H_0}{H0}), refit with
-#'     \code{mortality_model = "gompertz"} or compare
-#'     \code{"gompertz_makeham"} and \code{"gompertz"} via a likelihood-ratio
-#'     test. On the log scale, \code{log_b3} is \code{NA} because
-#'     \eqn{b_3 = 0}{b3 = 0} maps to \eqn{-\infty}{-Inf}.
+#'     including \code{k2}. When fitting \code{"gompertz_makeham"} and the
+#'     estimate sits on the \eqn{b_3 = 0}{b3 = 0} boundary (which is consistent
+#'     with \eqn{H_0}{H0}), refit with \code{mortality_model = "gompertz"} or
+#'     compare \code{"gompertz_makeham"} and \code{"gompertz"} via a
+#'     likelihood-ratio test. On the log scale, \code{log_b3} is \code{NA}
+#'     because \eqn{b_3 = 0}{b3 = 0} maps to \eqn{-\infty}{-Inf}.
 #' }
 #' All other rows have \code{against = NA} (so \code{sideAdj = NA},
 #' \code{z = NA}, and \code{pval = NA}); see \emph{Asymptotic justification}
@@ -1350,11 +1352,13 @@ nll_usher3_log_hessian_wrapper <- function(paramVect, ageVect, illVect, x0 = 0,
 #' \eqn{\sqrt{n}(\hat{\theta}_n - \theta_0)}{sqrt(n) * (theta_hat_n - theta_0)}
 #' converges in distribution to
 #' \eqn{\mathcal{N}(0, I_1(\theta_0)^{-1})}{N(0, I_1(theta_0)^(-1))} at an
-#' interior null (\code{k2 = 1}), or to its projection onto
+#' interior null (\code{k2 = 1}), or to its projection (in the
+#' Fisher-information metric \eqn{I_1(\theta_0)}{I_1(theta_0)}) onto
 #' \eqn{\{\theta_j \ge 0\}}{{theta_j >= 0}} when one parameter lies on the
 #' boundary and all \eqn{p - 1}{p - 1} nuisance parameters lie in the interior
-#' (\code{b3 = 0}, Self & Liang's Case 5); and Theorem 1 together with uniform
-#' convergence from (a)--(b) gives
+#' (\code{b3 = 0}, Self & Liang's Case 2 for the estimator limit; Case 5 gives
+#' the corresponding likelihood-ratio limit); and Theorem 1 together with
+#' uniform convergence from (a)--(b) gives
 #' \eqn{H(\hat{\theta}_n) / n \to I_1(\theta_0)}{H(theta_hat_n) / n -> I_1(theta_0)}
 #' in probability.
 #'
@@ -1364,7 +1368,7 @@ nll_usher3_log_hessian_wrapper <- function(paramVect, ageVect, illVect, x0 = 0,
 #'     \eqn{h_{13}(x)}{h13(x)} additively, the log-likelihood extends smoothly
 #'     to slightly negative \eqn{b_3 > -b_5 e^{-b_4 b_5}}{b3 > -b5 * exp(-b4 * b5)},
 #'     and all other active parameters remain identifiable, satisfying (a)--(c)
-#'     (Case 5). Under \eqn{H_0}{H0},
+#'     (Cases 2 and 5). Under \eqn{H_0}{H0},
 #'     \eqn{z \to \max(\mathcal{N}(0, 1), 0)}{z -> max(N(0, 1), 0)}, validating
 #'     \code{pnorm(-z)} for \eqn{z > 0}{z > 0} (the Wald counterpart of the
 #'     50:50 mixture of \eqn{\chi^2_0}{chi^2_0} and \eqn{\chi^2_1}{chi^2_1} for
@@ -1463,9 +1467,11 @@ usher3_errors <- function(theta, x, ill, x0 = 0, x_cut = Inf,
   # 1 = one-sided upper tail, 2 = two-sided, NA = not tested) by parameter name
   # so reduced models inherit their active-slot settings automatically.
   # Only `k2` (against 1 on the natural scale, 0 on the log scale; two-sided)
-  # and natural-scale `b3` (against 0; one-sided) have tractable Wald null
-  # distributions; see `@details` above for the finite-sample caveat and the
-  # Self & Liang (1987) justification for leaving all other rows as NA.
+  # and natural-scale `b3` (against 0; one-sided) pair a meaningful,
+  # unit-invariant null hypothesis with a tractable Wald null distribution; rows
+  # omitted either for non-regular/undefined zero nulls (`k1, b1, b2, b5`,
+  # `log_b3`) or for arbitrary/unit-dependent nulls (`b4 = 0`, `log_theta = 0`
+  # on dimensionful parameters) are left as NA (see `@details` above).
   base_names <- c("k1", "k2", spec$b_names)
   if (log_transform) {
     against_map <- c(
@@ -1743,6 +1749,27 @@ nll_usher3_optim_wrapper <- function(th_bar, ...) {
   return(nll_usher3(th, ...))
 }
 
+#' Bind a default mortality_model onto nll_usher3_optim_wrapper
+#'
+#' Creates a lightweight closure whose environment contains only
+#' \code{default_mortality_model}. Using a bound objective function in
+#' \code{\link{temper_and_tune_usher3}} avoids injecting
+#' \code{mortality_model} into \code{par_temper()}'s \code{...} arguments,
+#' which \code{par_temper()} also forwards to user \code{fn_plot(th_bar, ...)}
+#' callbacks.
+#'
+#' @param default_mortality_model Validated mortality model string.
+#'
+#' @return A function \code{function(th_bar, ..., mortality_model = default_mortality_model)}.
+#'
+#' @keywords internal
+make_usher3_optim_wrapper <- function(default_mortality_model) {
+  force(default_mortality_model)
+  function(th_bar, ..., mortality_model = default_mortality_model) {
+    nll_usher3_optim_wrapper(th_bar, ..., mortality_model = mortality_model)
+  }
+}
+
 #' Use parallel tempering to fit the usher3 model.
 #'
 #' Supports three baseline mortality specifications via \code{mortality_model}:
@@ -1801,7 +1828,9 @@ nll_usher3_optim_wrapper <- function(th_bar, ...) {
 #'
 #' @return A list with components:
 #'   \describe{
-#'     \item{obj_fun}{The objective function used (nll_usher3_optim_wrapper)}
+#'     \item{obj_fun}{The log-scale objective function used, wrapping
+#'       \code{nll_usher3_optim_wrapper} with \code{mortality_model} bound as
+#'       its default}
 #'     \item{th0}{The initial parameter vector (after subsetting if applicable)}
 #'     \item{mortality_model}{The baseline mortality model used}
 #'     \item{optional_inputs}{List of optional arguments used}
@@ -1889,7 +1918,10 @@ temper_and_tune_usher3 <- function(th0 = c(1e-2,
     stop("All elements of th0 must be strictly positive")
   }
 
-  obj_fun <- nll_usher3_optim_wrapper
+  # Bind `mortality_model` into `obj_fun` rather than appending it to
+  # `par_temper()`'s `...`, because `par_temper()` forwards `...` to user
+  # `fn_plot(th_bar, ...)` callbacks that may not accept `mortality_model`.
+  obj_fun <- make_usher3_optim_wrapper(mortality_model)
   num_param <- length(th0)
 
   # Transform starting parameters to the unconstrained log scale.
@@ -1919,16 +1951,14 @@ temper_and_tune_usher3 <- function(th0 = c(1e-2,
     print('Starting parameter vector th0_bar = ')
     print(th0_bar)
     print('Starting objective function value eta = ')
-    print(obj_fun(th0_bar, mortality_model = mortality_model, ...))
+    print(obj_fun(th0_bar, ...))
   }
 
-  # Stage 1: Run parallel tempering on the log-transformed parameter vector,
-  # forwarding `mortality_model` explicitly to `obj_fun`.
+  # Stage 1: Run parallel tempering on the log-transformed parameter vector.
   temper <- par_temper(th0_bar, obj_fun, temp_vect = temp_vect,
                        prop_scale = prop_scale_mat, num_cyc = num_cyc,
                        samps_per_cyc = samps_per_cyc, fn_plot = fn_plot,
-                       verbose = verbose, report_period = report_period,
-                       mortality_model = mortality_model, ...)
+                       verbose = verbose, report_period = report_period, ...)
 
   # Select the best parameter vector seen across all temperature chains and
   # transform back to the natural parameter scale.
@@ -1952,8 +1982,7 @@ temper_and_tune_usher3 <- function(th0 = c(1e-2,
     }
 
     optim_result <- optim(par = th_bar_temper, fn = obj_fun,
-                          method = "Nelder-Mead", control = control,
-                          mortality_model = mortality_model, ...)
+                          method = "Nelder-Mead", control = control, ...)
 
     th_bar <- optim_result$par
     th <- exp(th_bar)

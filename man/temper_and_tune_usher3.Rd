@@ -68,7 +68,9 @@ and x_cut (age cutoff for transitions, default Inf)}
 \value{
 A list with components:
   \describe{
-    \item{obj_fun}{The objective function used (nll_usher3_optim_wrapper)}
+    \item{obj_fun}{The log-scale objective function used, wrapping
+      \code{nll_usher3_optim_wrapper} with \code{mortality_model} bound as
+      its default}
     \item{th0}{The initial parameter vector (after subsetting if applicable)}
     \item{mortality_model}{The baseline mortality model used}
     \item{optional_inputs}{List of optional arguments used}
