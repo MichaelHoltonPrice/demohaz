@@ -26,8 +26,9 @@ temper_and_tune_usher3(
 \arguments{
 \item{th0}{The initial parameter vector matching \code{mortality_model} (or a
 full 7-element Siler vector \code{[k1, k2, b1, b2, b3, b4, b5]}, which is
-automatically subsetted for reduced models). All active starting values
-must be finite and strictly positive.}
+automatically subsetted for reduced models). Must be numeric without
+\code{NA} (checked before subsetting), and all active starting values must
+be finite and strictly positive.}
 
 \item{verbose}{Whether to print verbose output [default: FALSE]}
 

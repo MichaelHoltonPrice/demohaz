@@ -110,34 +110,45 @@ test_that("usher3_gradient and usher3_hessian match active sub-blocks and log ch
   # Gompertz-Makeham active indices in 7-element Siler vector: c(1, 2, 5, 6, 7)
   gm_idx <- c(1, 2, 5, 6, 7)
   g_gm_nat <- usher3_gradient(th_gm, x, ill, x_cut = 6, mortality_model = "gompertz_makeham")
+  H_gm_nat <- usher3_hessian(th_gm, x, ill, x_cut = 6, mortality_model = "gompertz_makeham")
   expect_equal(
     g_gm_nat,
     usher3_gradient(th_gm_as_siler, x, ill, x_cut = 6, mortality_model = "siler")[gm_idx],
     tolerance = 1e-8
   )
   expect_equal(
-    usher3_hessian(th_gm, x, ill, x_cut = 6, mortality_model = "gompertz_makeham"),
+    H_gm_nat,
     usher3_hessian(th_gm_as_siler, x, ill, x_cut = 6, mortality_model = "siler")[gm_idx, gm_idx],
     tolerance = 1e-6
   )
-  # Log-scale chain rule: d(NLL)/d(log theta) = theta * d(NLL)/d(theta)
+  # Log-scale chain rules (second finite differences across stats::integrate's
+  # default rel.tol ~ 1.2e-4 on natural vs log grids agree within ~1e-3):
+  #   d(NLL)/d(log theta)       = theta * g_nat
+  #   d^2(NLL)/d(log theta)^2   = (theta %o% theta) * H_nat + diag(theta * g_nat)
   expect_equal(
     usher3_gradient(log(th_gm), x, ill, x_cut = 6, log_transform = TRUE,
                     mortality_model = "gompertz_makeham"),
     th_gm * g_gm_nat,
     tolerance = 1e-7
   )
+  expect_equal(
+    usher3_hessian(log(th_gm), x, ill, x_cut = 6, log_transform = TRUE,
+                   mortality_model = "gompertz_makeham"),
+    (th_gm %o% th_gm) * H_gm_nat + diag(th_gm * g_gm_nat),
+    tolerance = 1e-3
+  )
 
   # Pure Gompertz active indices in 7-element Siler vector: c(1, 2, 6, 7)
   gomp_idx <- c(1, 2, 6, 7)
   g_gomp_nat <- usher3_gradient(th_gomp, x, ill, x_cut = 6, mortality_model = "gompertz")
+  H_gomp_nat <- usher3_hessian(th_gomp, x, ill, x_cut = 6, mortality_model = "gompertz")
   expect_equal(
     g_gomp_nat,
     usher3_gradient(th_gomp_as_siler, x, ill, x_cut = 6, mortality_model = "siler")[gomp_idx],
     tolerance = 1e-8
   )
   expect_equal(
-    usher3_hessian(th_gomp, x, ill, x_cut = 6, mortality_model = "gompertz"),
+    H_gomp_nat,
     usher3_hessian(th_gomp_as_siler, x, ill, x_cut = 6, mortality_model = "siler")[gomp_idx, gomp_idx],
     tolerance = 1e-6
   )
@@ -146,6 +157,12 @@ test_that("usher3_gradient and usher3_hessian match active sub-blocks and log ch
                     mortality_model = "gompertz"),
     th_gomp * g_gomp_nat,
     tolerance = 1e-7
+  )
+  expect_equal(
+    usher3_hessian(log(th_gomp), x, ill, x_cut = 6, log_transform = TRUE,
+                   mortality_model = "gompertz"),
+    (th_gomp %o% th_gomp) * H_gomp_nat + diag(th_gomp * g_gomp_nat),
+    tolerance = 1e-3
   )
 })
 
@@ -185,15 +202,40 @@ test_that("length mismatches and removed use_gompertz throw clear errors with hi
     "theta has length 6, expected length 4 for mortality_model = 'gompertz'$"
   )
 
-  # Invalid mortality_model values
+  # Unambiguous partial matching works; NULL, NA, factor, ambiguous prefix, and
+  # multi-element or unknown strings are rejected with 'mortality_model' named
+  expect_identical(
+    nll_usher3(th_gm, x, ill, mortality_model = "gompertz_m"),
+    nll_usher3(th_gm, x, ill, mortality_model = "gompertz_makeham")
+  )
   expect_error(nll_usher3(th_siler, x, ill, mortality_model = NULL), "'mortality_model'")
+  expect_error(nll_usher3(th_siler, x, ill, mortality_model = NA_character_), "'mortality_model'")
+  expect_error(nll_usher3(th_gomp, x, ill, mortality_model = factor("gompertz")), "'mortality_model'")
   expect_error(
     nll_usher3(th_siler, x, ill, mortality_model = c("siler", "gompertz")),
     "'mortality_model' must be a single character string"
   )
   expect_error(
+    nll_usher3(th_gomp, x, ill, mortality_model = "gomp"),
+    "'mortality_model' should be one of"
+  )
+  expect_error(
     nll_usher3(th_siler, x, ill, mortality_model = "weibull"),
     "'mortality_model' should be one of"
+  )
+
+  # Invalid log_transform values rejected cleanly
+  expect_error(
+    usher3_hessian(th_gomp, x, ill, log_transform = NA, mortality_model = "gompertz"),
+    "'log_transform' must be TRUE or FALSE"
+  )
+  expect_error(
+    usher3_gradient(th_gomp, x, ill, log_transform = "TRUE", mortality_model = "gompertz"),
+    "'log_transform' must be TRUE or FALSE"
+  )
+  expect_error(
+    usher3_errors(th_gomp, x, ill, log_transform = c(TRUE, FALSE), mortality_model = "gompertz"),
+    "'log_transform' must be TRUE or FALSE"
   )
 
   # Passing log(theta) with negative entries while forgetting log_transform = TRUE
@@ -210,7 +252,7 @@ test_that("length mismatches and removed use_gompertz throw clear errors with hi
     "No element of theta can be negative"
   )
 
-  # Non-finite values rejected cleanly
+  # Non-finite or non-positive starting values rejected cleanly
   expect_error(
     usher3_b_siler(c(0.02, 1.2, Inf, 0.09), mortality_model = "gompertz"),
     "All elements of theta must be finite"
@@ -219,6 +261,16 @@ test_that("length mismatches and removed use_gompertz throw clear errors with hi
     temper_and_tune_usher3(c(0.02, 1.2, Inf, 0.09), x = x, ill = ill,
                            mortality_model = "gompertz"),
     "All elements of th0 must be finite"
+  )
+  expect_error(
+    temper_and_tune_usher3(c(0.02, 1.2, 0, 0.09), x = x, ill = ill,
+                           mortality_model = "gompertz"),
+    "All elements of th0 must be strictly positive"
+  )
+  expect_error(
+    temper_and_tune_usher3(c(0.02, 1.2, -5, 0.09), x = x, ill = ill,
+                           mortality_model = "gompertz"),
+    "All elements of th0 must be strictly positive"
   )
 
   # Removed use_gompertz argument caught immediately in temper_and_tune_usher3
@@ -369,7 +421,8 @@ test_that("temper_and_tune_usher3 supports mortality_model = 'gompertz' and yiel
   samp <- sample_usher3(300, th_true_gomp, dx = 0.01, xmax = 120, x_cut = 6,
                         mortality_model = "gompertz")
 
-  # Default 7-element th0 is subsetted automatically to [k1, k2, b4, b5]
+  # Full 7-element Siler th0 (and the formal default th0 when omitted) are
+  # subsetted automatically to [k1, k2, b4, b5]
   fit_sub <- temper_and_tune_usher3(
     th0 = th_siler, x = samp$x, ill = samp$ill,
     x_cut = 6, mortality_model = "gompertz",
@@ -378,6 +431,15 @@ test_that("temper_and_tune_usher3 supports mortality_model = 'gompertz' and yiel
   expect_equal(fit_sub$mortality_model, "gompertz")
   expect_equal(fit_sub$th0, th_siler[c(1, 2, 6, 7)])
   expect_equal(length(fit_sub$th), 4)
+
+  default_th0 <- eval(formals(temper_and_tune_usher3)$th0)
+  fit_def <- temper_and_tune_usher3(
+    x = samp$x, ill = samp$ill,
+    x_cut = 6, mortality_model = "gompertz",
+    num_cyc = 1, samps_per_cyc = 3, tune = FALSE
+  )
+  expect_equal(fit_def$th0, default_th0[c(1, 2, 6, 7)])
+  expect_equal(length(fit_def$th), 4)
 
   # Full fit with Nelder-Mead tuning starting from jittered 4-vector
   th_start <- th_true_gomp * c(0.8, 1.15, 0.9, 1.1)
