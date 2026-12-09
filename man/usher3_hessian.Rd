@@ -4,7 +4,15 @@
 \alias{usher3_hessian}
 \title{Calculate the Hessian matrix for the Usher 3 model}
 \usage{
-usher3_hessian(theta, x, ill, x0 = 0, x_cut = Inf, log_transform = FALSE)
+usher3_hessian(
+  theta,
+  x,
+  ill,
+  x0 = 0,
+  x_cut = Inf,
+  log_transform = FALSE,
+  mortality_model = c("siler", "gompertz_makeham", "gompertz")
+)
 }
 \arguments{
 \item{theta}{The parameter vector for the Usher illness-death model.
@@ -21,6 +29,9 @@ zero [default: Inf]}
 
 \item{log_transform}{If TRUE, compute Hessian with respect to log(theta)
 [default: FALSE]}
+
+\item{mortality_model}{Baseline mortality specification: one of
+\code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.}
 }
 \value{
 The Hessian matrix (square, dimension = length(theta))

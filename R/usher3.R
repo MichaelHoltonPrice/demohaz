@@ -773,19 +773,224 @@ usher3_integrand <- function(y, k1, k2, b_siler, x_cut = Inf) {
   return(S12_0_y * (S13_0_y)^(1 - k2))
 }
 
+# Internal specification table mapping each supported baseline mortality model
+# onto its active positions in the 5-element demohaz Siler parameter vector
+# [b1, b2, b3, b4, b5].
+#
+# Every Usher 3 parameter vector `theta` begins with the two multistate
+# parameters (k1 = well-to-ill rate, k2 = illness mortality multiplier) in
+# positions 1:2, followed by the active baseline mortality parameters:
+#   - "siler"            (length 7): [k1, k2, b1, b2, b3, b4, b5]
+#   - "gompertz_makeham" (length 5): [k1, k2, b3, b4, b5]  (b1 = 0)
+#   - "gompertz"         (length 4): [k1, k2, b4, b5]      (b1 = 0, b3 = 0)
+#
+# Driving length validation, parameter naming, expansion to 5-element `b_siler`,
+# and 7-element `th0` subsetting from this single table ensures all Usher 3
+# functions remain consistent without renumbering reduced-model parameters.
+usher3_mortality_models <- list(
+  siler = list(
+    b_slots = 1:5,
+    b_names = c("b1", "b2", "b3", "b4", "b5")
+  ),
+  gompertz_makeham = list(
+    b_slots = 3:5,
+    b_names = c("b3", "b4", "b5")
+  ),
+  gompertz = list(
+    b_slots = 4:5,
+    b_names = c("b4", "b5")
+  )
+)
+
+#' Resolve and validate the mortality_model argument for Usher 3 functions
+#'
+#' @param mortality_model Character vector specifying the baseline mortality
+#'   model ("siler", "gompertz_makeham", or "gompertz").
+#'
+#' @return A single validated character string.
+#'
+#' @keywords internal
+resolve_usher3_mortality_model <- function(mortality_model) {
+  choices <- names(usher3_mortality_models)
+
+  # Reject NULL, non-character, or NA inputs explicitly before calling
+  # match.arg(), because base::match.arg(NULL, choices) silently defaults to
+  # choices[1] rather than raising an error when NULL is passed explicitly.
+  if (is.null(mortality_model) || !is.character(mortality_model) || anyNA(mortality_model)) {
+    stop("'mortality_model' must be one of: ", paste0("'", choices, "'", collapse = ", "))
+  }
+
+  # When the caller omits `mortality_model`, R supplies the formal default
+  # vector c("siler", "gompertz_makeham", "gompertz"); resolve it to "siler".
+  if (identical(mortality_model, choices)) {
+    return(choices[1L])
+  }
+
+  # Any other vector of length != 1 (e.g., character(0) or c("siler", "gompertz"))
+  # is an invalid caller argument; report a clear error naming 'mortality_model'.
+  if (length(mortality_model) != 1L) {
+    stop("'mortality_model' must be a single character string")
+  }
+
+  # Validate the single string against `choices` using exact or unambiguous
+  # prefix matching (`pmatch`), reporting `'mortality_model'` explicitly rather
+  # than base::match.arg()'s generic "'arg' should be one of ...".
+  if (mortality_model %in% choices) {
+    return(mortality_model)
+  }
+  idx <- pmatch(mortality_model, choices)
+  if (is.na(idx)) {
+    stop("'mortality_model' should be one of ", paste0("'", choices, "'", collapse = ", "))
+  }
+  return(choices[idx])
+}
+
+#' Build a length-mismatch hint for an Usher 3 parameter vector
+#'
+#' @param len Actual vector length.
+#'
+#' @return Hint string such as " (length 4 matches mortality_model = 'gompertz')",
+#'   or "" if len does not match any model.
+#'
+#' @keywords internal
+usher3_length_mismatch_hint <- function(len) {
+  # Compute the expected `theta` length for each model: 2 multistate parameters
+  # (k1, k2) plus the number of active baseline Siler parameters.
+  expected_lengths <- vapply(
+    usher3_mortality_models,
+    function(spec) 2L + length(spec$b_slots),
+    integer(1)
+  )
+
+  # If the supplied vector length uniquely matches another supported mortality
+  # model (e.g., length 4 -> 'gompertz', or length 5 -> 'gompertz_makeham'),
+  # append a hint in case the caller forgot to set `mortality_model`.
+  matching <- names(expected_lengths)[expected_lengths == len]
+  if (length(matching) == 1L) {
+    return(paste0(" (length ", len, " matches mortality_model = '", matching, "')"))
+  }
+  return("")
+}
+
+#' Validate and unpack an Usher 3 parameter vector into k1, k2, and b_siler
+#'
+#' @param theta Numeric parameter vector for the chosen \code{mortality_model}.
+#' @param mortality_model Validated mortality model string.
+#' @param check_nonneg Logical; if TRUE, stops when any element of \code{theta}
+#'   is negative. Set FALSE when callers handle negative values (e.g., returning
+#'   \code{Inf} in \code{nll_usher3}) or operate on \code{log(theta)}.
+#' @param check_finite Logical; if TRUE, stops when any element of \code{theta}
+#'   is \code{Inf} or \code{-Inf}. Set FALSE when callers handle infinite values
+#'   (e.g., returning \code{Inf} in \code{nll_usher3} if \code{exp(th_bar)}
+#'   overflows).
+#' @param arg_name Name of the parameter argument for error messages.
+#'
+#' @return A list with components \code{k1}, \code{k2}, and \code{b_siler}
+#'   (unnamed numeric vector of length 5).
+#'
+#' @keywords internal
+parse_usher3_theta <- function(theta, mortality_model, check_nonneg = TRUE,
+                               check_finite = TRUE, arg_name = "theta") {
+  # Ensure the parameter vector is numeric and contains no missing/NaN entries.
+  if (!is.numeric(theta) || anyNA(theta)) {
+    stop(arg_name, " must be numeric without NA")
+  }
+
+  # Look up the active Siler slots for `mortality_model`. Every `theta` vector
+  # holds k1 and k2 in positions 1:2 followed by those active Siler parameters,
+  # so its required length is 2 + length(spec$b_slots).
+  spec <- usher3_mortality_models[[mortality_model]]
+  expected_len <- 2L + length(spec$b_slots)
+  if (length(theta) != expected_len) {
+    hint <- usher3_length_mismatch_hint(length(theta))
+    stop(
+      arg_name, " has length ", length(theta), ", expected length ", expected_len,
+      " for mortality_model = '", mortality_model, "'", hint
+    )
+  }
+
+  # Reject +/-Inf unless the caller explicitly handles overflow (as in nll_usher3).
+  if (check_finite && any(!is.finite(theta))) {
+    stop("All elements of ", arg_name, " must be finite")
+  }
+
+  # Enforce non-negativity when requested. Some callers disable this check:
+  # `nll_usher3()` returns `Inf` for negative trial parameters during
+  # optimization, and gradient/Hessian/error functions accept negative
+  # `log(theta)` values when `log_transform = TRUE`.
+  if (check_nonneg && any(theta < 0)) {
+    stop("No element of ", arg_name, " can be negative")
+  }
+
+  # Strip any names or dimensions so unpacked components are plain numerics.
+  theta_vec <- as.vector(theta)
+
+  # Initialize a full 5-element Siler vector [b1, b2, b3, b4, b5] with all
+  # hazard components zeroed out, then populate only the active slots for
+  # `mortality_model` from positions 3..expected_len of `theta_vec`.
+  # Note: the inactive placeholder for b2 must be nonzero (here b2 = 1) because
+  # `chsiler()` computes `-b1 / b2` for the juvenile cumulative hazard; setting
+  # b1 = 0 and b2 = 1 makes the juvenile term identically 0 without 0/0 = NaN.
+  b_siler <- c(0, 1, 0, 0, 0)
+  b_siler[spec$b_slots] <- theta_vec[3:expected_len]
+
+  # Positions 1 and 2 of `theta` are always k1 and k2 across all models.
+  return(list(k1 = theta_vec[1L], k2 = theta_vec[2L], b_siler = b_siler))
+}
+
+#' Expand an Usher 3 parameter vector to a 5-element demohaz Siler vector
+#'
+#' Extracts the baseline mortality parameters from an Usher 3 parameter vector
+#' \code{theta} and maps them onto the 5-element \code{demohaz} Siler parameter
+#' vector \code{[b1, b2, b3, b4, b5]} suitable for \code{\link{hsiler}},
+#' \code{\link{ssiler}}, \code{\link{dsiler}}, \code{\link{usher3_rho1}}, and
+#' \code{\link{usher3_rho2}}.
+#'
+#' @param theta The Usher 3 parameter vector:
+#'   \itemize{
+#'     \item \code{mortality_model = "siler"} (length 7):
+#'       \code{[k1, k2, b1, b2, b3, b4, b5]} -> \code{[b1, b2, b3, b4, b5]}.
+#'     \item \code{mortality_model = "gompertz_makeham"} (length 5):
+#'       \code{[k1, k2, b3, b4, b5]} -> \code{[0, 1, b3, b4, b5]}.
+#'     \item \code{mortality_model = "gompertz"} (length 4):
+#'       \code{[k1, k2, b4, b5]} -> \code{[0, 1, 0, b4, b5]}.
+#'   }
+#' @param mortality_model Baseline mortality specification: one of
+#'   \code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.
+#'
+#' @return Plain unnamed numeric vector of length 5 giving \code{b_siler}.
+#'
+#' @examples
+#' usher3_b_siler(c(0.04, 1.2, 0.008, 75, 0.1), mortality_model = "gompertz_makeham")
+#' usher3_b_siler(c(0.30, 1.0, 22.4, 0.027), mortality_model = "gompertz")
+#'
+#' @export
+usher3_b_siler <- function(theta,
+                           mortality_model = c("siler", "gompertz_makeham", "gompertz")) {
+  # Validate `mortality_model` and `theta` (enforcing non-negativity on the
+  # natural parameter scale), then return the expanded 5-element Siler vector.
+  mortality_model <- resolve_usher3_mortality_model(mortality_model)
+  parsed <- parse_usher3_theta(theta, mortality_model, check_nonneg = TRUE, arg_name = "theta")
+  return(parsed$b_siler)
+}
+
 #' Calculate the negative log-likelihood for the Usher 3 illness-death model
 #'
-#' This method also supports Gompertz-Makeham mortality, for which the infant
-#' mortality term is zero; this is accomplished by detecting if the input
-#' parameter vector, theta, has length 5, which implies no infant mortality
-#' term.
+#' Supports three baseline mortality specifications via \code{mortality_model}:
+#' the full five-parameter Siler hazard (\code{"siler"}), the three-parameter
+#' Gompertz-Makeham hazard without juvenile mortality (\code{"gompertz_makeham"}),
+#' and the two-parameter pure Gompertz hazard (\code{"gompertz"}).
 #'
-#' @param theta The parameter vector for the Usher illness-death model with
-#'   ordering [k1, k2, b_siler]. When length(theta) == 7, b_siler is the
-#'   full five-parameter Siler mortality vector [b1, b2, b3, b4, b5] (see
-#'   \code{\link{hsiler}}). When length(theta) == 5, the last three elements
-#'   are treated as Gompertz-Makeham parameters [b3, b4, b5] and infant
-#'   mortality is set to zero (b1 = 0, b2 = 1).
+#' @param theta The parameter vector for the Usher illness-death model:
+#'   \itemize{
+#'     \item \code{mortality_model = "siler"} (length 7):
+#'       \code{[k1, k2, b1, b2, b3, b4, b5]} (see \code{\link{hsiler}}).
+#'     \item \code{mortality_model = "gompertz_makeham"} (length 5):
+#'       \code{[k1, k2, b3, b4, b5]} (juvenile term set to zero: \code{b1 = 0, b2 = 1}).
+#'     \item \code{mortality_model = "gompertz"} (length 4):
+#'       \code{[k1, k2, b4, b5]} (juvenile and Makeham terms set to zero:
+#'       \code{b1 = 0, b2 = 1, b3 = 0}).
+#'   }
 #' @param x The vector of ages-at-death
 #' @param ill The vector of illness indicators (0 = well, 1 = ill). Entries
 #'   may be NA, in which case the corresponding observations contribute
@@ -794,6 +999,8 @@ usher3_integrand <- function(y, k1, k2, b_siler, x_cut = Inf) {
 #' @param x_cut The age at which the well-to-ill transition hazard becomes
 #'   zero [default: Inf]. When x_cut = Inf, this reduces to the standard
 #'   constant hazard model.
+#' @param mortality_model Baseline mortality specification: one of
+#'   \code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.
 #'
 #' @details
 #' The log-likelihood is the sum of log-densities for each observation:
@@ -802,8 +1009,10 @@ usher3_integrand <- function(y, k1, k2, b_siler, x_cut = Inf) {
 #' - For observations with unknown illness status (ill = NA):
 #'   log(rho1(x) + rho2(x)).
 #'
-#' Returns Inf (indicating an impossible parameter vector) if any parameter
-#' is negative or if numerical integration fails.
+#' Stops with an error if \code{length(theta)} does not match
+#' \code{mortality_model}. Returns \code{Inf} (indicating an impossible
+#' parameter vector) if any parameter is negative or if numerical integration
+#' fails.
 #'
 #' @return The negative log-likelihood value
 #'
@@ -813,31 +1022,31 @@ usher3_integrand <- function(y, k1, k2, b_siler, x_cut = Inf) {
 #' x <- c(5, 30, 50, 70, 80)
 #' ill <- c(FALSE, FALSE, TRUE, TRUE, FALSE)
 #' nll_usher3(th, x, ill)
+#' nll_usher3(c(0.02, 1.2, 38.1, 0.0917), x, ill, mortality_model = "gompertz")
 #'
 #' @export
-nll_usher3 <- function(theta, x, ill, x0 = 0, x_cut = Inf) {
-  k1 <- theta[1]
-  if (k1 < 0) {
+nll_usher3 <- function(theta, x, ill, x0 = 0, x_cut = Inf,
+                       mortality_model = c("siler", "gompertz_makeham", "gompertz")) {
+  # Validate `mortality_model` and check `theta` type/length first.
+  # `check_nonneg` and `check_finite` are FALSE here so structural errors
+  # (wrong length or NA) stop immediately, whereas negative or overflowed trial
+  # parameters during optimization return `Inf` below rather than throwing.
+  mortality_model <- resolve_usher3_mortality_model(mortality_model)
+  parsed <- parse_usher3_theta(
+    theta, mortality_model,
+    check_nonneg = FALSE, check_finite = FALSE, arg_name = "theta"
+  )
+
+  # All Usher 3 parameters are finite and non-negative on the natural scale;
+  # return Inf to signal an infeasible parameter vector to optimizers.
+  if (any(!is.finite(theta)) || any(theta < 0)) {
     return(Inf)
   }
 
-  k2 <- theta[2]
-  if (k2 < 0) {
-    return(Inf)
-  }
-
-  if (length(theta) == 5) {
-    # Then assume Gompertz-Makeham mortality and add an infant mortality term
-    # that equals zero
-    b_siler <- c(0, 1, theta[3:5])
-  } else {
-    # Then we do have an infant mortality term
-    b_siler <- theta[3:7]
-  }
-
-  if (any(b_siler < 0)) {
-    return(Inf)
-  }
+  # Unpack multistate parameters and the 5-element baseline Siler vector.
+  k1 <- parsed$k1
+  k2 <- parsed$k2
+  b_siler <- parsed$b_siler
 
   # If the ill state is not known (NA) then we can still use the datapoint
   # by using rho1 + rho2 for the likelihood.
@@ -880,6 +1089,8 @@ nll_usher3 <- function(theta, x, ill, x0 = 0, x_cut = Inf) {
 #'   zero [default: Inf]
 #' @param log_transform If TRUE, compute Hessian with respect to log(theta)
 #'   [default: FALSE]
+#' @param mortality_model Baseline mortality specification: one of
+#'   \code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.
 #'
 #' @details
 #' Uses \code{numDeriv::hessian} to compute the matrix of second partial
@@ -898,18 +1109,35 @@ nll_usher3 <- function(theta, x, ill, x0 = 0, x_cut = Inf) {
 #' H <- usher3_hessian(th, samp$x, samp$ill)
 #'
 #' @export
-usher3_hessian <- function(theta, x, ill, x0 = 0, x_cut = Inf, 
-                           log_transform = FALSE) {
+usher3_hessian <- function(theta, x, ill, x0 = 0, x_cut = Inf,
+                           log_transform = FALSE,
+                           mortality_model = c("siler", "gompertz_makeham", "gompertz")) {
+  if (!is.logical(log_transform) || length(log_transform) != 1L || is.na(log_transform)) {
+    stop("'log_transform' must be TRUE or FALSE")
+  }
+
+  # Validate `mortality_model` and `theta` up front. Enforce non-negativity on
+  # the natural scale (`!log_transform`) so passing `log(theta)` without
+  # `log_transform = TRUE` fails clearly instead of producing NaN Hessians.
+  mortality_model <- resolve_usher3_mortality_model(mortality_model)
+  parse_usher3_theta(
+    theta, mortality_model,
+    check_nonneg = !log_transform, check_finite = TRUE, arg_name = "theta"
+  )
+
   if (log_transform) {
+    # Compute Hessian with respect to log-transformed parameters log(theta)
     H <- numDeriv::hessian(nll_usher3_log_hessian_wrapper,
                            theta, method.args = list(eps = 1e-12),
-                           ageVect = x, illVect = ill, x0 = x0, x_cut = x_cut)
+                           ageVect = x, illVect = ill, x0 = x0, x_cut = x_cut,
+                           mortality_model = mortality_model)
   } else {
     # Compute Hessian with respect to untransformed parameters
     H <- numDeriv::hessian(nll_usher3_hessian_wrapper,
                            theta, method.args = list(eps = 1e-12),
                            ageVect = x,
-                           illVect = ill, x0 = x0, x_cut = x_cut)
+                           illVect = ill, x0 = x0, x_cut = x_cut,
+                           mortality_model = mortality_model)
   }
   return(H)
 }
@@ -925,6 +1153,8 @@ usher3_hessian <- function(theta, x, ill, x0 = 0, x_cut = Inf,
 #'   zero [default: Inf]
 #' @param log_transform If TRUE, compute gradient with respect to log(theta)
 #'   [default: FALSE]
+#' @param mortality_model Baseline mortality specification: one of
+#'   \code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.
 #'
 #' @details
 #' Uses \code{numDeriv::grad} to compute the vector of first partial
@@ -943,17 +1173,33 @@ usher3_hessian <- function(theta, x, ill, x0 = 0, x_cut = Inf,
 #'
 #' @export
 usher3_gradient <- function(theta, x, ill, x0 = 0, x_cut = Inf,
-                            log_transform = FALSE) {
+                            log_transform = FALSE,
+                            mortality_model = c("siler", "gompertz_makeham", "gompertz")) {
+  if (!is.logical(log_transform) || length(log_transform) != 1L || is.na(log_transform)) {
+    stop("'log_transform' must be TRUE or FALSE")
+  }
+
+  # Validate `mortality_model` and `theta` up front. Enforce non-negativity on
+  # the natural scale (`!log_transform`).
+  mortality_model <- resolve_usher3_mortality_model(mortality_model)
+  parse_usher3_theta(
+    theta, mortality_model,
+    check_nonneg = !log_transform, check_finite = TRUE, arg_name = "theta"
+  )
+
   if (log_transform) {
+    # Compute gradient with respect to log-transformed parameters log(theta)
     grad_vec <- numDeriv::grad(nll_usher3_log_hessian_wrapper,
                                theta, method.args = list(eps = 1e-12),
-                               ageVect = x, illVect = ill, x0 = x0, x_cut = x_cut)
+                               ageVect = x, illVect = ill, x0 = x0, x_cut = x_cut,
+                               mortality_model = mortality_model)
   } else {
     # Compute gradient with respect to untransformed parameters
     grad_vec <- numDeriv::grad(nll_usher3_hessian_wrapper,
                                theta, method.args = list(eps = 1e-12),
                                ageVect = x,
-                               illVect = ill, x0 = x0, x_cut = x_cut)
+                               illVect = ill, x0 = x0, x_cut = x_cut,
+                               mortality_model = mortality_model)
   }
   return(grad_vec)
 }
@@ -970,13 +1216,16 @@ usher3_gradient <- function(theta, x, ill, x0 = 0, x_cut = Inf,
 #' @param x0 Conditional starting age [default: 0]
 #' @param x_cut The age at which the well-to-ill transition hazard becomes
 #'   zero [default: Inf]
+#' @param mortality_model Baseline mortality specification
 #'
 #' @return The negative log-likelihood value
 #'
 #' @keywords internal
-nll_usher3_hessian_wrapper <- function(paramVect, ageVect, illVect, x0 = 0, 
-                                       x_cut = Inf) {
-  return(nll_usher3(paramVect, ageVect, illVect, x0, x_cut))
+nll_usher3_hessian_wrapper <- function(paramVect, ageVect, illVect, x0 = 0,
+                                       x_cut = Inf,
+                                       mortality_model = "siler") {
+  return(nll_usher3(paramVect, ageVect, illVect, x0, x_cut,
+                    mortality_model = mortality_model))
 }
 
 #' Wrapper for Hessian/gradient of the log-transformed Usher 3 NLL
@@ -991,13 +1240,16 @@ nll_usher3_hessian_wrapper <- function(paramVect, ageVect, illVect, x0 = 0,
 #' @param x0 Conditional starting age [default: 0]
 #' @param x_cut The age at which the well-to-ill transition hazard becomes
 #'   zero [default: Inf]
+#' @param mortality_model Baseline mortality specification
 #'
 #' @return The negative log-likelihood value
 #'
 #' @keywords internal
 nll_usher3_log_hessian_wrapper <- function(paramVect, ageVect, illVect, x0 = 0,
-                                           x_cut = Inf) {
-  return(nll_usher3(exp(paramVect), ageVect, illVect, x0, x_cut))
+                                           x_cut = Inf,
+                                           mortality_model = "siler") {
+  return(nll_usher3(exp(paramVect), ageVect, illVect, x0, x_cut,
+                    mortality_model = mortality_model))
 }
 
 #' Calculate standard errors, z-scores, and p-values for the Usher 3 model
@@ -1011,37 +1263,180 @@ nll_usher3_log_hessian_wrapper <- function(paramVect, ageVect, illVect, x0 = 0,
 #'   zero [default: Inf]
 #' @param log_transform If TRUE, compute errors with respect to log(theta)
 #'   [default: FALSE]
+#' @param mortality_model Baseline mortality specification: one of
+#'   \code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.
 #'
 #' @details
-#' Standard errors are computed from the observed Fisher information matrix:
-#' SE = sqrt(diag(H^{-1})), where H is the Hessian of the negative
-#' log-likelihood. Z-scores test each parameter against a null hypothesis
-#' value, and p-values are computed from the standard normal distribution.
+#' \strong{Overview.} Standard errors (\code{StandErr}) are reported for all
+#' active parameters from the observed Fisher information matrix evaluated at
+#' the input estimate \eqn{\hat{\theta}}: \eqn{\mathrm{SE} = \sqrt{\mathrm{diag}(H(\hat{\theta})^{-1})}},
+#' where \eqn{H} is the Hessian of the negative log-likelihood. Whenever the
+#' true population parameters lie in the interior of the parameter space,
+#' \code{StandErr} provides valid asymptotic standard errors for local
+#' uncertainty around \eqn{\hat{\theta}}.
 #'
-#' The null hypothesis values (the "against" column) depend on the
-#' parameterization:
-#' - Untransformed: k1 tested against 0 (one-sided, is there illness?),
-#'   k2 tested against 1 (two-sided, does illness affect mortality?),
-#'   Siler parameters tested against 0 (one-sided).
-#' - Log-transformed: log(k2) tested against 0 (equivalent to k2 = 1);
-#'   log(k1) and log(Siler params) are not tested (against = NA) because
-#'   they are necessarily positive and a zero null is not meaningful on the
-#'   log scale.
+#' Unlike standard errors, a Wald p-value tests a specific null hypothesis
+#' \eqn{H_0: \theta_j = \theta_{j,0}} and therefore requires knowing the
+#' sampling distribution of \eqn{z_j = (\hat{\theta}_j - \theta_{j,0}) / \mathrm{SE}(\hat{\theta}_j)}
+#' \emph{when data are generated under \eqn{H_0}}. Consequently, Wald z-scores
+#' and p-values are reported only where that null distribution is regular:
+#' \itemize{
+#'   \item \code{k2} (\code{log_k2} when \code{log_transform = TRUE}): Two-sided
+#'     test (\code{sideAdj = 2}) of \eqn{H_0: k_2 = 1} (\eqn{H_0: \log k_2 = 0}),
+#'     an interior point of \eqn{(0, \infty)} with valid parameter values on
+#'     both sides (\eqn{0 < k_2 < 1} and \eqn{k_2 > 1}). Because Wald tests are
+#'     not invariant to nonlinear reparameterization, the natural and log scales
+#'     yield different p-values for \eqn{k_2}; \code{log_transform = TRUE} is
+#'     generally preferred in finite samples for a positive hazard ratio.
+#'   \item \code{b3} (natural scale only, in \code{"siler"} and
+#'     \code{"gompertz_makeham"}): One-sided test (\code{sideAdj = 1},
+#'     \code{pval = pnorm(-z)}) of \eqn{H_0: b_3 = 0} against \eqn{H_1: b_3 > 0}.
+#'     If \code{StandErr} for \code{b3} comes back \code{NaN}, the estimate sits
+#'     on the \eqn{b_3 = 0} boundary (which is consistent with \eqn{H_0}), so
+#'     refit with \code{mortality_model = "gompertz"}; near the boundary, a
+#'     nested likelihood-ratio test between \code{"gompertz_makeham"} and
+#'     \code{"gompertz"} is preferred. On the log scale, \code{log_b3} is left
+#'     \code{NA} because \eqn{b_3 = 0} maps to \eqn{-\infty}.
+#'   \item All other rows (\code{against = NA}, \code{sideAdj = NA},
+#'     \code{z = NA}, \code{pval = NA}): Zero nulls for \code{k1, b1, b2, b5}
+#'     cause companion parameters to drop out of the likelihood (or assign zero
+#'     likelihood to observed data), invalidating the normal Wald approximation
+#'     under \eqn{H_0}; \code{b4 = 0} places modal senescent death at birth
+#'     rather than representing absence of senescence; and when
+#'     \code{log_transform = TRUE}, zero nulls sit at \eqn{-\infty} while
+#'     \eqn{\log \theta = 0} (\eqn{\theta = 1}) depends arbitrarily on time
+#'     units for all parameters except dimensionless \eqn{k_2}.
+#' }
 #'
-#' The sideAdjustment vector controls one-sided (1) vs two-sided (2) tests.
-#' k2 uses a two-sided test because deviations in either direction from 1
-#' are meaningful; all other testable parameters use one-sided tests.
+#' \strong{Finite-sample caveat.} In practice \eqn{H(\hat{\theta})} provides
+#' only a finite-sample estimate of the local curvature of the negative
+#' log-likelihood at \eqn{\hat{\theta}}, and \code{pnorm()} substitutes a
+#' large-sample (\eqn{n \to \infty}) limiting reference distribution for the
+#' unknown finite-sample null distribution---geometrically extrapolating a local
+#' quadratic approximation from \eqn{\hat{\theta}} to the null value
+#' \eqn{\theta_{j,0}}. Even for the regular tests (\code{k2} and natural-scale
+#' \code{b3}), these standard errors and p-values can be inaccurate when total
+#' sample size or observed illness counts are small, or when \eqn{\hat{\theta}}
+#' lies far from the null or close to a boundary where the log-likelihood is
+#' markedly non-quadratic (in which case \code{log_transform = TRUE} improves
+#' the quadratic approximation for \eqn{k_2}, and a likelihood-ratio test is
+#' more reliable than a Wald test). For the omitted zero nulls (\code{k1, b1,
+#' b2, b5}), the log-likelihood surface degenerates at the null itself (forming
+#' a flat ridge where a companion parameter drops out, or diverging to
+#' \eqn{+\infty} negative log-likelihood), so local curvature at
+#' \eqn{\hat{\theta}} cannot extrapolate to the null even for large \eqn{n}.
+#'
+#' \strong{Asymptotic justification.} Following Chernoff (1954, "On the
+#' distribution of the likelihood ratio") and Self & Liang (1987, "Asymptotic
+#' properties of maximum likelihood estimators and likelihood ratio tests under
+#' nonstandard conditions", pp. 605-606), distinguish the fitted sample MLE
+#' \eqn{\hat{\theta}} (where \eqn{H(\hat{\theta})} is evaluated) from
+#' \eqn{\theta_0}, the true data-generating parameter vector in a population
+#' where \eqn{H_0} holds (with coordinate \eqn{j} fixed at \eqn{\theta_{j,0}}
+#' and the remaining \eqn{p - 1} nuisance parameters at their true population
+#' values). Self & Liang's Theorems 1 and 2 rest on three regularity assumptions
+#' on the log-likelihood in a neighborhood of \eqn{\theta_0}:
+#' (a) existence of finite, continuous first through third partial derivatives
+#' of the log-likelihood at and around \eqn{\theta_0};
+#' (b) integrable envelope bounds on the third partial derivatives so the
+#' remainder of a second-order Taylor expansion around \eqn{\theta_0} is
+#' negligible; and
+#' (c) a positive-definite (invertible) per-observation Fisher information
+#' matrix \eqn{I_1(\theta_0)}, equal to the expected negative Hessian at
+#' \eqn{\theta_0}.
+#'
+#' When assumptions (a)--(c) hold at \eqn{\theta_0}:
+#' \enumerate{
+#'   \item \emph{Theorem 1 (Self & Liang 1987):} With probability tending to 1
+#'     as \eqn{n \to \infty}, there exists a sequence of local log-likelihood
+#'     maximizers \eqn{\hat{\theta}_n} that converges in probability to
+#'     \eqn{\theta_0} and satisfies
+#'     \eqn{\sqrt{n}(\hat{\theta}_n - \theta_0) = O_p(1)}.
+#'   \item \emph{Theorem 2 (Self & Liang 1987):} Expanding the log-likelihood to
+#'     second order around \eqn{\theta_0} shows that
+#'     \eqn{\sqrt{n}(\hat{\theta}_n - \theta_0)} converges in distribution to
+#'     \eqn{\mathcal{N}(0, I_1(\theta_0)^{-1})} when \eqn{\theta_0} is an
+#'     interior point (\code{k2 = 1}), or to the projection (in the
+#'     \eqn{I_1(\theta_0)} metric) of that Gaussian vector onto the half-space
+#'     \eqn{\{\theta_j \ge 0\}} when \eqn{\theta_{j,0} = 0} lies on a single
+#'     boundary with all \eqn{p - 1} other parameters in the interior
+#'     (\code{b3 = 0}, Case 5).
+#'   \item \emph{Observed-Hessian plug-in:} By Theorem 1 and continuity of the
+#'     second derivatives around \eqn{\theta_0},
+#'     \eqn{H(\hat{\theta}_n) / n} evaluated at the sample MLE converges in
+#'     probability to \eqn{I_1(\theta_0)}, so \eqn{H(\hat{\theta}_n)^{-1}} is a
+#'     consistent estimator of \eqn{(n I_1(\theta_0))^{-1}} under \eqn{H_0}.
+#' }
+#'
+#' Concretely, only \code{k2} (on both the natural and log scales) and
+#' \code{b3} (on the natural scale, when included in the model) admit a valid
+#' Wald test; all remaining parameters cannot be validly tested this way and
+#' have \code{against = NA}. More precisely, across the Usher 3 parameters:
+#' \itemize{
+#'   \item \code{b3 = 0} (natural scale, in \code{"siler"} and
+#'     \code{"gompertz_makeham"}): In
+#'     \eqn{h_{13}(x) = b_1 e^{-b_2 x} + b_3 + b_5 e^{b_5(x - b_4)}}, \eqn{b_3}
+#'     enters additively while the senescent term keeps \eqn{h_{13}(x) > 0} even
+#'     for slightly negative \eqn{b_3 > -b_5 e^{-b_4 b_5}}, and every active
+#'     parameter remains identifiable at \eqn{b_3 = 0}. Thus assumptions
+#'     (a)--(c) hold (Case 5), giving \eqn{z \to \max(\mathcal{N}(0, 1), 0)}
+#'     under \eqn{H_0} and validating the one-sided normal tail \code{pnorm(-z)}
+#'     for \eqn{z > 0} (the Wald counterpart of the 50:50
+#'     \eqn{\chi^2_0 + \chi^2_1} likelihood-ratio test).
+#'   \item \code{k1 = 0}: If any individual has \code{ill == 1},
+#'     \eqn{\rho_2(x) = 0} at \eqn{k_1 = 0} so the log-likelihood is
+#'     \eqn{-\infty}, violating assumption (a); if no illness is observed,
+#'     \eqn{k_2} disappears completely from \eqn{\rho_1(x)}, making the
+#'     \eqn{k_2} row and column of \eqn{I_1(\theta_0)} identically zero and
+#'     violating assumption (c).
+#'   \item \code{b1 = 0}: The juvenile term \eqn{b_1 e^{-b_2 x}} vanishes for
+#'     every \eqn{b_2}, so all partial derivatives with respect to \eqn{b_2}
+#'     are zero at \eqn{b_1 = 0} and \eqn{I_1(\theta_0)} is singular, violating
+#'     assumption (c).
+#'   \item \code{b2 = 0}: The cumulative hazard \code{chsiler()} evaluates
+#'     \eqn{-b_1 / b_2 (e^{-b_2 x} - 1)}, which is \eqn{0/0} at \eqn{b_2 = 0}
+#'     (violating assumption a), and in the limit \eqn{b_2 \to 0^+},
+#'     \eqn{b_1 e^{-b_2 x} + b_3 \to b_1 + b_3} so the derivatives with respect
+#'     to \eqn{b_1} and \eqn{b_3} are identical and \eqn{I_1(\theta_0)} is
+#'     rank-deficient (violating assumption c).
+#'   \item \code{b5 = 0}: In \code{"gompertz"} (\eqn{b_1 = b_3 = 0}),
+#'     \eqn{h_{13}(x) \equiv 0} so the density vanishes everywhere and the
+#'     log-likelihood is \eqn{-\infty} (violating assumption a); in
+#'     \code{"gompertz_makeham"} and \code{"siler"}, the senescent term
+#'     \eqn{b_5 e^{b_5(x - b_4)}} vanishes for all \eqn{b_4} at \eqn{b_5 = 0},
+#'     zeroing the \eqn{b_4} row and column of \eqn{I_1(\theta_0)} (violating
+#'     assumption c).
+#' }
+#' Because assumptions (a) and/or (c) fail at \code{k1 = 0, b1 = 0, b2 = 0,
+#' b5 = 0}, Theorems 1 and 2 do not apply under \eqn{H_0} even when
+#' \eqn{H(\hat{\theta})} happens to be numerically invertible at a finite-sample
+#' interior estimate \eqn{\hat{\theta}}.
+#'
+#' Row names match the active \code{demohaz} Siler slots (\code{k1, k2, b1..b5}
+#' for \code{"siler"}, \code{k1, k2, b3..b5} for \code{"gompertz_makeham"}, and
+#' \code{k1, k2, b4, b5} for \code{"gompertz"}), prefixed with \code{log_} when
+#' \code{log_transform = TRUE}.
+#'
+#' @references
+#' Chernoff, H. (1954). On the distribution of the likelihood ratio.
+#' \emph{Annals of Mathematical Statistics}, 25(3), 573-578.
+#'
+#' Self, S. G., & Liang, K.-Y. (1987). Asymptotic properties of maximum
+#' likelihood estimators and likelihood ratio tests under nonstandard
+#' conditions. \emph{Journal of the American Statistical Association}, 82(398),
+#' 605-610.
 #'
 #' @return A data frame with rows named by parameter and columns:
 #'   \describe{
 #'     \item{Estimate}{The parameter estimates (theta values)}
 #'     \item{StandErr}{Standard errors from the inverse Hessian}
-#'     \item{z}{Z-scores: (estimate - against) / SE. NA for untestable
+#'     \item{z}{Z-scores: (estimate - against) / SE. NA for untested
 #'       parameters.}
-#'     \item{pval}{P-values from the standard normal. NA for untestable
+#'     \item{pval}{P-values from the standard normal reference. NA for untested
 #'       parameters.}
-#'     \item{against}{Null hypothesis value for each parameter}
-#'     \item{sideAdj}{Side adjustment (1 = one-sided, 2 = two-sided)}
+#'     \item{against}{Null hypothesis value for each parameter (NA if not tested)}
+#'     \item{sideAdj}{Side adjustment (1 = one-sided upper tail, 2 = two-sided,
+#'       NA if not tested)}
 #'   }
 #'
 #' @examples
@@ -1052,30 +1447,79 @@ nll_usher3_log_hessian_wrapper <- function(paramVect, ageVect, illVect, x0 = 0,
 #'
 #' @export
 usher3_errors <- function(theta, x, ill, x0 = 0, x_cut = Inf,
-                          log_transform = FALSE) {
-  H <- usher3_hessian(theta, x, ill, x0, x_cut, log_transform = log_transform)
-  
-  if (log_transform) {
-    against <- c(NA, 0, NA, NA, NA, NA, NA)
-    varName <- c('log_k1', 'log_k2', 'log_a1', 'log_b1', 'log_a2', 'log_a3', 'log_b3')
-  } else {
-    against <- c(0, 1, 0, 0, 0, 0, 0)
-    varName <- c('k1', 'k2', 'a1', 'b1', 'a2', 'a3', 'b3')
+                          log_transform = FALSE,
+                          mortality_model = c("siler", "gompertz_makeham", "gompertz")) {
+  if (!is.logical(log_transform) || length(log_transform) != 1L || is.na(log_transform)) {
+    stop("'log_transform' must be TRUE or FALSE")
   }
-  
-  sideAdjustment <- c(1, 2, 1, 1, 1, 1, 1)
 
+  # Validate `mortality_model` and confirm `theta` has the matching length and
+  # valid values (`check_nonneg = !log_transform` rejects negative natural-scale
+  # inputs while allowing negative `log(theta)` when `log_transform = TRUE`).
+  mortality_model <- resolve_usher3_mortality_model(mortality_model)
+  spec <- usher3_mortality_models[[mortality_model]]
+  parse_usher3_theta(
+    theta, mortality_model,
+    check_nonneg = !log_transform, check_finite = TRUE, arg_name = "theta"
+  )
+
+  # Compute the observed Fisher information matrix (Hessian of the NLL).
+  H <- usher3_hessian(theta, x, ill, x0, x_cut,
+                      log_transform = log_transform,
+                      mortality_model = mortality_model)
+
+  # Look up null hypothesis values (`against`) and sidedness (`sideAdj`:
+  # 1 = one-sided upper tail, 2 = two-sided, NA = not tested) by parameter name
+  # so reduced models inherit their active-slot settings automatically.
+  # Only `k2` (against 1 on the natural scale, 0 on the log scale; two-sided)
+  # and natural-scale `b3` (against 0; one-sided) admit regular Wald tests; see
+  # the `@details` section above for the finite-sample caveat and the
+  # Self & Liang (1987) regularity justification for setting all other rows to NA.
+  base_names <- c("k1", "k2", spec$b_names)
+  if (log_transform) {
+    against_map <- c(
+      k1 = NA_real_, k2 = 0,
+      b1 = NA_real_, b2 = NA_real_, b3 = NA_real_, b4 = NA_real_, b5 = NA_real_
+    )
+    side_map <- c(
+      k1 = NA_real_, k2 = 2,
+      b1 = NA_real_, b2 = NA_real_, b3 = NA_real_, b4 = NA_real_, b5 = NA_real_
+    )
+    varName <- paste0("log_", base_names)
+  } else {
+    against_map <- c(
+      k1 = NA_real_, k2 = 1,
+      b1 = NA_real_, b2 = NA_real_, b3 = 0, b4 = NA_real_, b5 = NA_real_
+    )
+    side_map <- c(
+      k1 = NA_real_, k2 = 2,
+      b1 = NA_real_, b2 = NA_real_, b3 = 1, b4 = NA_real_, b5 = NA_real_
+    )
+    varName <- base_names
+  }
+  against <- unname(against_map[base_names])
+  sideAdjustment <- unname(side_map[base_names])
+
+  # Asymptotic standard errors are the square roots of the diagonal of H^{-1}.
+  # Two-sided tests (`sideAdj == 2`) use 2 * pnorm(-abs(z)), whereas one-sided
+  # upper-tail tests (`sideAdj == 1`, for b3 >= 0 against 0) use signed
+  # pnorm(-z) so only positive departures from 0 yield small p-values.
   seVect <- sqrt(diag(solve(H)))
-  zVect <- (theta - against) / seVect
-  pvalVect <- sideAdjustment * pnorm(-abs(zVect))
-  
-  # Where no null hypothesis is meaningful (against = NA), clear z and p
-  untestable <- is.na(against)
-  zVect[untestable] <- NA
-  pvalVect[untestable] <- NA
+  zVect <- (as.vector(theta) - against) / seVect
+  pvalVect <- ifelse(
+    sideAdjustment == 2,
+    2 * pnorm(-abs(zVect)),
+    pnorm(-zVect)
+  )
 
-  outputDf <- data.frame(Estimate = theta, StandErr = seVect, z = zVect,
-                         pval = pvalVect, against = against,
+  # Explicitly clear z and pval wherever `against` is NA (protects against NaN
+  # propagation if any untested parameter has a NaN standard error).
+  untestable <- is.na(against)
+  zVect[untestable] <- NA_real_
+  pvalVect[untestable] <- NA_real_
+
+  outputDf <- data.frame(Estimate = as.vector(theta), StandErr = seVect,
+                         z = zVect, pval = pvalVect, against = against,
                          sideAdj = sideAdjustment)
   rownames(outputDf) <- varName
   return(outputDf)
@@ -1133,9 +1577,10 @@ calc_filtration_density <- function(xcalc, x_mid, infant_prop, discrete = T) {
 #' filtration based on a specified midpoint age and infant proportion.
 #'
 #' @param N The number of samples to generate.
-#' @param th The parameter vector with ordering [k1, k2, b_siler], where
-#'   b_siler is the five-parameter Siler mortality vector (see
-#'   \code{\link{hsiler}}).
+#' @param th The parameter vector matching \code{mortality_model}:
+#'   \code{[k1, k2, b1, b2, b3, b4, b5]} for \code{"siler"} (length 7),
+#'   \code{[k1, k2, b3, b4, b5]} for \code{"gompertz_makeham"} (length 5), or
+#'   \code{[k1, k2, b4, b5]} for \code{"gompertz"} (length 4).
 #' @param dx The grid spacing used to evaluate and validate the densities.
 #'   Must be small enough that rho1 + rho2 integrates to 1 within area_tol.
 #' @param xmax The maximum age for the sampling grid. Must be large enough
@@ -1149,6 +1594,8 @@ calc_filtration_density <- function(xcalc, x_mid, infant_prop, discrete = T) {
 #' @param x_cut The age at which the well-to-ill transition hazard becomes
 #'   zero [default: Inf]. When x_cut = Inf, this reduces to the standard
 #'   constant hazard model.
+#' @param mortality_model Baseline mortality specification: one of
+#'   \code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.
 #'
 #' @details
 #' The algorithm proceeds in two phases:
@@ -1181,12 +1628,18 @@ calc_filtration_density <- function(xcalc, x_mid, infant_prop, discrete = T) {
 #'
 #' @export
 sample_usher3 <- function(N, th, dx, xmax, x_mid = NA, infant_prop = NA,
-                          area_tol = 1e-6, x0 = 0, x_cut = Inf) {
-  # Set up the sampling grid and calculate the densities
+                          area_tol = 1e-6, x0 = 0, x_cut = Inf,
+                          mortality_model = c("siler", "gompertz_makeham", "gompertz")) {
+  # Validate `mortality_model` and unpack `th` (enforcing non-negativity on the
+  # natural scale) into multistate parameters k1, k2 and 5-element `b_siler`.
+  mortality_model <- resolve_usher3_mortality_model(mortality_model)
+  parsed <- parse_usher3_theta(th, mortality_model, check_nonneg = TRUE, arg_name = "th")
+
+  # Set up the sampling grid and unpacked parameters
   filter_by_age <- !is.na(x_mid)
-  k1 <- th[1]
-  k2 <- th[2]
-  b_siler <- th[3:7]
+  k1 <- parsed$k1
+  k2 <- parsed$k2
+  b_siler <- parsed$b_siler
 
   # Create a sampling grid, xcalc, from xmax and dx
   # We use these to check that dx is small enough and/or xmax is large enough
@@ -1306,16 +1759,20 @@ nll_usher3_optim_wrapper <- function(th_bar, ...) {
 
 #' Use parallel tempering to fit the usher3 model.
 #'
-#' If the flag use_gompertz is True, then the infant mortality hazard is
-#' assumed to be zero and the parameter vector, th0, should only have five
-#' terms (k1, k2, and three mortality parameters). If necessary, th0 is subset
-#' from 7 to 5 terms if use_gompertz is TRUE. If the scaling matrix,
-#' prop_scale_mat, is specified when use_gompertz is True its dimensions must
-#' match the reduced length of the parameter vector.
+#' Supports three baseline mortality specifications via \code{mortality_model}:
+#' \code{"siler"} (7 parameters: \code{[k1, k2, b1, b2, b3, b4, b5]}),
+#' \code{"gompertz_makeham"} (5 parameters: \code{[k1, k2, b3, b4, b5]}, setting
+#' infant mortality to zero), and \code{"gompertz"} (4 parameters:
+#' \code{[k1, k2, b4, b5]}, setting infant and Makeham mortality to zero). For
+#' the reduced models, \code{th0} may be passed either at the reduced length or
+#' as a full 7-element Siler vector (which is automatically subsetted to the
+#' active slots). If \code{prop_scale_mat} is specified, its row count must
+#' match the active parameter length.
 #'
-#' @param th0 The initial parameter vector with the ordering [k1, k2, b_siler]
-#'   where b_siler uses the demohaz parameterization of the Siler hazard (see
-#'   Siler documentation)
+#' @param th0 The initial parameter vector matching \code{mortality_model} (or a
+#'   full 7-element Siler vector \code{[k1, k2, b1, b2, b3, b4, b5]}, which is
+#'   automatically subsetted for reduced models). All active starting values
+#'   must be finite and strictly positive.
 #' @param verbose Whether to print verbose output [default: FALSE]
 #' @param fn_plot The function for plotting [default: NULL]
 #' @param num_cyc The number of cycles for tempering [default: 100]
@@ -1327,10 +1784,11 @@ nll_usher3_optim_wrapper <- function(th_bar, ...) {
 #' @param miniter The minimum number of iterations [default: 1]
 #' @param maxiter The maximum number of iterations [default: 1000]
 #' @param report_period The reporting period for verbose output [default: 50]
-#' @param use_gompertz Whether to use Gompertz-Makeham mortality [default: FALSE]
+#' @param mortality_model Baseline mortality specification: one of
+#'   \code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.
 #' @param tune Whether to perform Nelder-Mead tuning after tempering [default: TRUE]
-#' @param control Control parameters for optim() when tune=TRUE 
-#'   [default: list(maxit = 10000, reltol = 1e-12, abstol = 1e-12)]. 
+#' @param control Control parameters for optim() when tune=TRUE
+#'   [default: list(maxit = 10000, reltol = 1e-12, abstol = 1e-12)].
 #'   See ?optim for available options.
 #' @param ... Additional arguments passed to the objective function
 #'   (\code{\link{nll_usher3}}), including x (ages-at-death vector),
@@ -1357,7 +1815,8 @@ nll_usher3_optim_wrapper <- function(th_bar, ...) {
 #' @return A list with components:
 #'   \describe{
 #'     \item{obj_fun}{The objective function used (nll_usher3_optim_wrapper)}
-#'     \item{th0}{The initial parameter vector}
+#'     \item{th0}{The initial parameter vector (after subsetting if applicable)}
+#'     \item{mortality_model}{The baseline mortality model used}
 #'     \item{optional_inputs}{List of optional arguments used}
 #'     \item{temper}{Full output from par_temper}
 #'     \item{th_temper}{Best parameter vector from tempering (natural scale)}
@@ -1390,34 +1849,77 @@ temper_and_tune_usher3 <- function(th0 = c(1e-2,
                           prop_scale_mat = NULL,
                           func_tol = 1e-6, miniter = 1,
                           maxiter = 1000, report_period = 50,
-                          use_gompertz=FALSE, tune=TRUE, 
+                          mortality_model = c("siler", "gompertz_makeham", "gompertz"),
+                          tune = TRUE,
                           control = list(maxit = 10000, reltol = 1e-12, abstol = 1e-12), ...) {
-  obj_fun <- nll_usher3_optim_wrapper
-  if (!use_gompertz) {
-    if (length(th0) != 7) {
-      stop('th0 should have length 7')
+  # Inspect the unevaluated `...` argument names to catch the removed
+  # `use_gompertz` flag up front. Without this guard, `use_gompertz` would be
+  # swallowed by `...` and fail later inside `par_temper()` as an unused argument.
+  dot_names <- names(match.call(expand.dots = FALSE)$...)
+  if ("use_gompertz" %in% dot_names) {
+    stop("`use_gompertz` has been removed; use `mortality_model = 'gompertz_makeham'` or `mortality_model = 'gompertz'` instead.")
+  }
+
+  # Validate `mortality_model` and determine the active parameter count
+  # (7 for "siler", 5 for "gompertz_makeham", 4 for "gompertz").
+  mortality_model <- resolve_usher3_mortality_model(mortality_model)
+  spec <- usher3_mortality_models[[mortality_model]]
+  expected_len <- 2L + length(spec$b_slots)
+
+  if (!is.numeric(th0) || anyNA(th0)) {
+    stop("th0 must be numeric without NA")
+  }
+
+  # Validate `th0` length. For reduced models ("gompertz_makeham", "gompertz"),
+  # allow either a reduced-length `th0` or a full 7-element Siler vector (such
+  # as the formal default `th0`). When a 7-element vector is passed to a
+  # reduced model, subset it to k1 (index 1), k2 (index 2), and the model's
+  # active Siler slots shifted by 2 (`2L + spec$b_slots`).
+  if (mortality_model == "siler") {
+    if (length(th0) != 7L) {
+      hint <- usher3_length_mismatch_hint(length(th0))
+      stop("th0 has length ", length(th0), ", expected length 7 for mortality_model = 'siler'", hint)
     }
   } else {
-    if (!(length(th0) %in% c(5,7))) {
-      stop('th0 should have length 5 or 7 if use_gompertz is TRUE')
+    if (!(length(th0) %in% c(expected_len, 7L))) {
+      hint <- usher3_length_mismatch_hint(length(th0))
+      stop(
+        "th0 has length ", length(th0), ", expected length ", expected_len,
+        " or 7 for mortality_model = '", mortality_model, "'", hint
+      )
     }
-    if (length(th0) == 7) {
-      # If necessary, remove the infant mortality term from th0
-      th0 <- th0[c(1,2,5,6,7)]
+    if (length(th0) == 7L) {
+      th0 <- th0[c(1L, 2L, 2L + spec$b_slots)]
     }
   }
 
+  # Optimization operates in unconstrained log space (`log(th0)`), so every
+  # active starting value must be finite and strictly positive.
+  if (any(!is.finite(th0))) {
+    stop("All elements of th0 must be finite")
+  }
+  if (any(th0 <= 0)) {
+    stop("All elements of th0 must be strictly positive")
+  }
+
+  obj_fun <- nll_usher3_optim_wrapper
   num_param <- length(th0)
 
+  # Transform starting parameters to the unconstrained log scale.
   th0_bar <- log(th0)
 
+  # Record optional control settings for reproducibility in the returned list.
   optional_inputs <- list(verbose = verbose, fn_plot = fn_plot,
                           num_cyc = num_cyc, samps_per_cyc = samps_per_cyc,
                           temp_vect = temp_vect, prop_scale_mat = prop_scale_mat,
                           func_tol = func_tol, miniter = miniter,
                           maxiter = maxiter, report_period = report_period,
+                          mortality_model = mortality_model,
                           tune = tune)
 
+  # If no custom proposal scaling matrix was provided, scale proposals across
+  # the temperature ladder from 0.1 (hottest chain) down to 0.001 (coldest
+  # chain) proportional to `th0_bar`.
   if (is.null(prop_scale_mat)) {
     just_scale <- t(replicate(num_param,
                               rev(seq(0.001, 0.1, len = length(temp_vect)))))
@@ -1430,13 +1932,19 @@ temper_and_tune_usher3 <- function(th0 = c(1e-2,
     print('Starting parameter vector th0_bar = ')
     print(th0_bar)
     print('Starting objective function value eta = ')
-    print(obj_fun(th0_bar, ...))
+    print(obj_fun(th0_bar, mortality_model = mortality_model, ...))
   }
+
+  # Stage 1: Run parallel tempering on the log-transformed parameter vector,
+  # forwarding `mortality_model` explicitly to `obj_fun`.
   temper <- par_temper(th0_bar, obj_fun, temp_vect = temp_vect,
                        prop_scale = prop_scale_mat, num_cyc = num_cyc,
                        samps_per_cyc = samps_per_cyc, fn_plot = fn_plot,
-                       verbose = verbose, report_period = report_period, ...)
+                       verbose = verbose, report_period = report_period,
+                       mortality_model = mortality_model, ...)
 
+  # Select the best parameter vector seen across all temperature chains and
+  # transform back to the natural parameter scale.
   n <- which.min(unlist(lapply(temper$chains, function(x) {x$eta_best})))
   th_bar_temper <- temper$chains[[n]]$theta_best
   th_temper <- exp(th_bar_temper)
@@ -1455,13 +1963,14 @@ temper_and_tune_usher3 <- function(th0 = c(1e-2,
     if (verbose) {
       print('Starting Nelder-Mead tuning...')
     }
-    
-    optim_result <- optim(par = th_bar_temper, fn = obj_fun, 
-                          method = "Nelder-Mead", control = control, ...)
-    
+
+    optim_result <- optim(par = th_bar_temper, fn = obj_fun,
+                          method = "Nelder-Mead", control = control,
+                          mortality_model = mortality_model, ...)
+
     th_bar <- optim_result$par
     th <- exp(th_bar)
-    
+
     if (verbose) {
       print('Best parameter vector after tuning (th):')
       print(th)
@@ -1474,13 +1983,15 @@ temper_and_tune_usher3 <- function(th0 = c(1e-2,
       print('Convergence code:')
       print(optim_result$convergence)
     }
-    
-    return(list(obj_fun = obj_fun, th0 = th0, optional_inputs = optional_inputs,
-                temper = temper, th_temper = th_temper, 
+
+    return(list(obj_fun = obj_fun, th0 = th0, mortality_model = mortality_model,
+                optional_inputs = optional_inputs,
+                temper = temper, th_temper = th_temper,
                 optim_result = optim_result, th_bar = th_bar, th = th))
   } else {
     # Return tempered results without tuning
-    return(list(obj_fun = obj_fun, th0 = th0, optional_inputs = optional_inputs,
+    return(list(obj_fun = obj_fun, th0 = th0, mortality_model = mortality_model,
+                optional_inputs = optional_inputs,
                 temper = temper, th_temper = th_temper, th = th_temper))
   }
 }

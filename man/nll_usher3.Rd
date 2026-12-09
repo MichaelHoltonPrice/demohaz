@@ -4,15 +4,26 @@
 \alias{nll_usher3}
 \title{Calculate the negative log-likelihood for the Usher 3 illness-death model}
 \usage{
-nll_usher3(theta, x, ill, x0 = 0, x_cut = Inf)
+nll_usher3(
+  theta,
+  x,
+  ill,
+  x0 = 0,
+  x_cut = Inf,
+  mortality_model = c("siler", "gompertz_makeham", "gompertz")
+)
 }
 \arguments{
-\item{theta}{The parameter vector for the Usher illness-death model with
-ordering [k1, k2, b_siler]. When length(theta) == 7, b_siler is the
-full five-parameter Siler mortality vector [b1, b2, b3, b4, b5] (see
-\code{\link{hsiler}}). When length(theta) == 5, the last three elements
-are treated as Gompertz-Makeham parameters [b3, b4, b5] and infant
-mortality is set to zero (b1 = 0, b2 = 1).}
+\item{theta}{The parameter vector for the Usher illness-death model:
+\itemize{
+  \item \code{mortality_model = "siler"} (length 7):
+    \code{[k1, k2, b1, b2, b3, b4, b5]} (see \code{\link{hsiler}}).
+  \item \code{mortality_model = "gompertz_makeham"} (length 5):
+    \code{[k1, k2, b3, b4, b5]} (juvenile term set to zero: \code{b1 = 0, b2 = 1}).
+  \item \code{mortality_model = "gompertz"} (length 4):
+    \code{[k1, k2, b4, b5]} (juvenile and Makeham terms set to zero:
+    \code{b1 = 0, b2 = 1, b3 = 0}).
+}}
 
 \item{x}{The vector of ages-at-death}
 
@@ -25,15 +36,18 @@ rho1 + rho2 to the likelihood (marginalizing over illness status).}
 \item{x_cut}{The age at which the well-to-ill transition hazard becomes
 zero [default: Inf]. When x_cut = Inf, this reduces to the standard
 constant hazard model.}
+
+\item{mortality_model}{Baseline mortality specification: one of
+\code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.}
 }
 \value{
 The negative log-likelihood value
 }
 \description{
-This method also supports Gompertz-Makeham mortality, for which the infant
-mortality term is zero; this is accomplished by detecting if the input
-parameter vector, theta, has length 5, which implies no infant mortality
-term.
+Supports three baseline mortality specifications via \code{mortality_model}:
+the full five-parameter Siler hazard (\code{"siler"}), the three-parameter
+Gompertz-Makeham hazard without juvenile mortality (\code{"gompertz_makeham"}),
+and the two-parameter pure Gompertz hazard (\code{"gompertz"}).
 }
 \details{
 The log-likelihood is the sum of log-densities for each observation:
@@ -42,8 +56,10 @@ The log-likelihood is the sum of log-densities for each observation:
 - For observations with unknown illness status (ill = NA):
   log(rho1(x) + rho2(x)).
 
-Returns Inf (indicating an impossible parameter vector) if any parameter
-is negative or if numerical integration fails.
+Stops with an error if \code{length(theta)} does not match
+\code{mortality_model}. Returns \code{Inf} (indicating an impossible
+parameter vector) if any parameter is negative or if numerical integration
+fails.
 }
 \examples{
 b_siler <- c(0.175, 1.40, 0.00368, 38.1, 0.0917)
@@ -51,5 +67,6 @@ th <- c(0.02, 1.2, b_siler)
 x <- c(5, 30, 50, 70, 80)
 ill <- c(FALSE, FALSE, TRUE, TRUE, FALSE)
 nll_usher3(th, x, ill)
+nll_usher3(c(0.02, 1.2, 38.1, 0.0917), x, ill, mortality_model = "gompertz")
 
 }

@@ -4,7 +4,15 @@
 \alias{usher3_errors}
 \title{Calculate standard errors, z-scores, and p-values for the Usher 3 model}
 \usage{
-usher3_errors(theta, x, ill, x0 = 0, x_cut = Inf, log_transform = FALSE)
+usher3_errors(
+  theta,
+  x,
+  ill,
+  x0 = 0,
+  x_cut = Inf,
+  log_transform = FALSE,
+  mortality_model = c("siler", "gompertz_makeham", "gompertz")
+)
 }
 \arguments{
 \item{theta}{The parameter vector for the Usher illness-death model.
@@ -21,42 +29,177 @@ zero [default: Inf]}
 
 \item{log_transform}{If TRUE, compute errors with respect to log(theta)
 [default: FALSE]}
+
+\item{mortality_model}{Baseline mortality specification: one of
+\code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.}
 }
 \value{
 A data frame with rows named by parameter and columns:
   \describe{
     \item{Estimate}{The parameter estimates (theta values)}
     \item{StandErr}{Standard errors from the inverse Hessian}
-    \item{z}{Z-scores: (estimate - against) / SE. NA for untestable
+    \item{z}{Z-scores: (estimate - against) / SE. NA for untested
       parameters.}
-    \item{pval}{P-values from the standard normal. NA for untestable
+    \item{pval}{P-values from the standard normal reference. NA for untested
       parameters.}
-    \item{against}{Null hypothesis value for each parameter}
-    \item{sideAdj}{Side adjustment (1 = one-sided, 2 = two-sided)}
+    \item{against}{Null hypothesis value for each parameter (NA if not tested)}
+    \item{sideAdj}{Side adjustment (1 = one-sided upper tail, 2 = two-sided,
+      NA if not tested)}
   }
 }
 \description{
 Calculate standard errors, z-scores, and p-values for the Usher 3 model
 }
 \details{
-Standard errors are computed from the observed Fisher information matrix:
-SE = sqrt(diag(H^{-1})), where H is the Hessian of the negative
-log-likelihood. Z-scores test each parameter against a null hypothesis
-value, and p-values are computed from the standard normal distribution.
+\strong{Overview.} Standard errors (\code{StandErr}) are reported for all
+active parameters from the observed Fisher information matrix evaluated at
+the input estimate \eqn{\hat{\theta}}: \eqn{\mathrm{SE} = \sqrt{\mathrm{diag}(H(\hat{\theta})^{-1})}},
+where \eqn{H} is the Hessian of the negative log-likelihood. Whenever the
+true population parameters lie in the interior of the parameter space,
+\code{StandErr} provides valid asymptotic standard errors for local
+uncertainty around \eqn{\hat{\theta}}.
 
-The null hypothesis values (the "against" column) depend on the
-parameterization:
-- Untransformed: k1 tested against 0 (one-sided, is there illness?),
-  k2 tested against 1 (two-sided, does illness affect mortality?),
-  Siler parameters tested against 0 (one-sided).
-- Log-transformed: log(k2) tested against 0 (equivalent to k2 = 1);
-  log(k1) and log(Siler params) are not tested (against = NA) because
-  they are necessarily positive and a zero null is not meaningful on the
-  log scale.
+Unlike standard errors, a Wald p-value tests a specific null hypothesis
+\eqn{H_0: \theta_j = \theta_{j,0}} and therefore requires knowing the
+sampling distribution of \eqn{z_j = (\hat{\theta}_j - \theta_{j,0}) / \mathrm{SE}(\hat{\theta}_j)}
+\emph{when data are generated under \eqn{H_0}}. Consequently, Wald z-scores
+and p-values are reported only where that null distribution is regular:
+\itemize{
+  \item \code{k2} (\code{log_k2} when \code{log_transform = TRUE}): Two-sided
+    test (\code{sideAdj = 2}) of \eqn{H_0: k_2 = 1} (\eqn{H_0: \log k_2 = 0}),
+    an interior point of \eqn{(0, \infty)} with valid parameter values on
+    both sides (\eqn{0 < k_2 < 1} and \eqn{k_2 > 1}). Because Wald tests are
+    not invariant to nonlinear reparameterization, the natural and log scales
+    yield different p-values for \eqn{k_2}; \code{log_transform = TRUE} is
+    generally preferred in finite samples for a positive hazard ratio.
+  \item \code{b3} (natural scale only, in \code{"siler"} and
+    \code{"gompertz_makeham"}): One-sided test (\code{sideAdj = 1},
+    \code{pval = pnorm(-z)}) of \eqn{H_0: b_3 = 0} against \eqn{H_1: b_3 > 0}.
+    If \code{StandErr} for \code{b3} comes back \code{NaN}, the estimate sits
+    on the \eqn{b_3 = 0} boundary (which is consistent with \eqn{H_0}), so
+    refit with \code{mortality_model = "gompertz"}; near the boundary, a
+    nested likelihood-ratio test between \code{"gompertz_makeham"} and
+    \code{"gompertz"} is preferred. On the log scale, \code{log_b3} is left
+    \code{NA} because \eqn{b_3 = 0} maps to \eqn{-\infty}.
+  \item All other rows (\code{against = NA}, \code{sideAdj = NA},
+    \code{z = NA}, \code{pval = NA}): Zero nulls for \code{k1, b1, b2, b5}
+    cause companion parameters to drop out of the likelihood (or assign zero
+    likelihood to observed data), invalidating the normal Wald approximation
+    under \eqn{H_0}; \code{b4 = 0} places modal senescent death at birth
+    rather than representing absence of senescence; and when
+    \code{log_transform = TRUE}, zero nulls sit at \eqn{-\infty} while
+    \eqn{\log \theta = 0} (\eqn{\theta = 1}) depends arbitrarily on time
+    units for all parameters except dimensionless \eqn{k_2}.
+}
 
-The sideAdjustment vector controls one-sided (1) vs two-sided (2) tests.
-k2 uses a two-sided test because deviations in either direction from 1
-are meaningful; all other testable parameters use one-sided tests.
+\strong{Finite-sample caveat.} In practice \eqn{H(\hat{\theta})} provides
+only a finite-sample estimate of the local curvature of the negative
+log-likelihood at \eqn{\hat{\theta}}, and \code{pnorm()} substitutes a
+large-sample (\eqn{n \to \infty}) limiting reference distribution for the
+unknown finite-sample null distribution---geometrically extrapolating a local
+quadratic approximation from \eqn{\hat{\theta}} to the null value
+\eqn{\theta_{j,0}}. Even for the regular tests (\code{k2} and natural-scale
+\code{b3}), these standard errors and p-values can be inaccurate when total
+sample size or observed illness counts are small, or when \eqn{\hat{\theta}}
+lies far from the null or close to a boundary where the log-likelihood is
+markedly non-quadratic (in which case \code{log_transform = TRUE} improves
+the quadratic approximation for \eqn{k_2}, and a likelihood-ratio test is
+more reliable than a Wald test). For the omitted zero nulls (\code{k1, b1,
+b2, b5}), the log-likelihood surface degenerates at the null itself (forming
+a flat ridge where a companion parameter drops out, or diverging to
+\eqn{+\infty} negative log-likelihood), so local curvature at
+\eqn{\hat{\theta}} cannot extrapolate to the null even for large \eqn{n}.
+
+\strong{Asymptotic justification.} Following Chernoff (1954, "On the
+distribution of the likelihood ratio") and Self & Liang (1987, "Asymptotic
+properties of maximum likelihood estimators and likelihood ratio tests under
+nonstandard conditions", pp. 605-606), distinguish the fitted sample MLE
+\eqn{\hat{\theta}} (where \eqn{H(\hat{\theta})} is evaluated) from
+\eqn{\theta_0}, the true data-generating parameter vector in a population
+where \eqn{H_0} holds (with coordinate \eqn{j} fixed at \eqn{\theta_{j,0}}
+and the remaining \eqn{p - 1} nuisance parameters at their true population
+values). Self & Liang's Theorems 1 and 2 rest on three regularity assumptions
+on the log-likelihood in a neighborhood of \eqn{\theta_0}:
+(a) existence of finite, continuous first through third partial derivatives
+of the log-likelihood at and around \eqn{\theta_0};
+(b) integrable envelope bounds on the third partial derivatives so the
+remainder of a second-order Taylor expansion around \eqn{\theta_0} is
+negligible; and
+(c) a positive-definite (invertible) per-observation Fisher information
+matrix \eqn{I_1(\theta_0)}, equal to the expected negative Hessian at
+\eqn{\theta_0}.
+
+When assumptions (a)--(c) hold at \eqn{\theta_0}:
+\enumerate{
+  \item \emph{Theorem 1 (Self & Liang 1987):} With probability tending to 1
+    as \eqn{n \to \infty}, there exists a sequence of local log-likelihood
+    maximizers \eqn{\hat{\theta}_n} that converges in probability to
+    \eqn{\theta_0} and satisfies
+    \eqn{\sqrt{n}(\hat{\theta}_n - \theta_0) = O_p(1)}.
+  \item \emph{Theorem 2 (Self & Liang 1987):} Expanding the log-likelihood to
+    second order around \eqn{\theta_0} shows that
+    \eqn{\sqrt{n}(\hat{\theta}_n - \theta_0)} converges in distribution to
+    \eqn{\mathcal{N}(0, I_1(\theta_0)^{-1})} when \eqn{\theta_0} is an
+    interior point (\code{k2 = 1}), or to the projection (in the
+    \eqn{I_1(\theta_0)} metric) of that Gaussian vector onto the half-space
+    \eqn{\{\theta_j \ge 0\}} when \eqn{\theta_{j,0} = 0} lies on a single
+    boundary with all \eqn{p - 1} other parameters in the interior
+    (\code{b3 = 0}, Case 5).
+  \item \emph{Observed-Hessian plug-in:} By Theorem 1 and continuity of the
+    second derivatives around \eqn{\theta_0},
+    \eqn{H(\hat{\theta}_n) / n} evaluated at the sample MLE converges in
+    probability to \eqn{I_1(\theta_0)}, so \eqn{H(\hat{\theta}_n)^{-1}} is a
+    consistent estimator of \eqn{(n I_1(\theta_0))^{-1}} under \eqn{H_0}.
+}
+
+Concretely, only \code{k2} (on both the natural and log scales) and
+\code{b3} (on the natural scale, when included in the model) admit a valid
+Wald test; all remaining parameters cannot be validly tested this way and
+have \code{against = NA}. More precisely, across the Usher 3 parameters:
+\itemize{
+  \item \code{b3 = 0} (natural scale, in \code{"siler"} and
+    \code{"gompertz_makeham"}): In
+    \eqn{h_{13}(x) = b_1 e^{-b_2 x} + b_3 + b_5 e^{b_5(x - b_4)}}, \eqn{b_3}
+    enters additively while the senescent term keeps \eqn{h_{13}(x) > 0} even
+    for slightly negative \eqn{b_3 > -b_5 e^{-b_4 b_5}}, and every active
+    parameter remains identifiable at \eqn{b_3 = 0}. Thus assumptions
+    (a)--(c) hold (Case 5), giving \eqn{z \to \max(\mathcal{N}(0, 1), 0)}
+    under \eqn{H_0} and validating the one-sided normal tail \code{pnorm(-z)}
+    for \eqn{z > 0} (the Wald counterpart of the 50:50
+    \eqn{\chi^2_0 + \chi^2_1} likelihood-ratio test).
+  \item \code{k1 = 0}: If any individual has \code{ill == 1},
+    \eqn{\rho_2(x) = 0} at \eqn{k_1 = 0} so the log-likelihood is
+    \eqn{-\infty}, violating assumption (a); if no illness is observed,
+    \eqn{k_2} disappears completely from \eqn{\rho_1(x)}, making the
+    \eqn{k_2} row and column of \eqn{I_1(\theta_0)} identically zero and
+    violating assumption (c).
+  \item \code{b1 = 0}: The juvenile term \eqn{b_1 e^{-b_2 x}} vanishes for
+    every \eqn{b_2}, so all partial derivatives with respect to \eqn{b_2}
+    are zero at \eqn{b_1 = 0} and \eqn{I_1(\theta_0)} is singular, violating
+    assumption (c).
+  \item \code{b2 = 0}: The cumulative hazard \code{chsiler()} evaluates
+    \eqn{-b_1 / b_2 (e^{-b_2 x} - 1)}, which is \eqn{0/0} at \eqn{b_2 = 0}
+    (violating assumption a), and in the limit \eqn{b_2 \to 0^+},
+    \eqn{b_1 e^{-b_2 x} + b_3 \to b_1 + b_3} so the derivatives with respect
+    to \eqn{b_1} and \eqn{b_3} are identical and \eqn{I_1(\theta_0)} is
+    rank-deficient (violating assumption c).
+  \item \code{b5 = 0}: In \code{"gompertz"} (\eqn{b_1 = b_3 = 0}),
+    \eqn{h_{13}(x) \equiv 0} so the density vanishes everywhere and the
+    log-likelihood is \eqn{-\infty} (violating assumption a); in
+    \code{"gompertz_makeham"} and \code{"siler"}, the senescent term
+    \eqn{b_5 e^{b_5(x - b_4)}} vanishes for all \eqn{b_4} at \eqn{b_5 = 0},
+    zeroing the \eqn{b_4} row and column of \eqn{I_1(\theta_0)} (violating
+    assumption c).
+}
+Because assumptions (a) and/or (c) fail at \code{k1 = 0, b1 = 0, b2 = 0,
+b5 = 0}, Theorems 1 and 2 do not apply under \eqn{H_0} even when
+\eqn{H(\hat{\theta})} happens to be numerically invertible at a finite-sample
+interior estimate \eqn{\hat{\theta}}.
+
+Row names match the active \code{demohaz} Siler slots (\code{k1, k2, b1..b5}
+for \code{"siler"}, \code{k1, k2, b3..b5} for \code{"gompertz_makeham"}, and
+\code{k1, k2, b4, b5} for \code{"gompertz"}), prefixed with \code{log_} when
+\code{log_transform = TRUE}.
 }
 \examples{
 b_siler <- c(0.175, 1.40, 0.00368, 38.1, 0.0917)
@@ -64,4 +207,13 @@ th <- c(0.02, 1.2, b_siler)
 samp <- sample_usher3(500, th, 0.01, 120)
 usher3_errors(th, samp$x, samp$ill)
 
+}
+\references{
+Chernoff, H. (1954). On the distribution of the likelihood ratio.
+\emph{Annals of Mathematical Statistics}, 25(3), 573-578.
+
+Self, S. G., & Liang, K.-Y. (1987). Asymptotic properties of maximum
+likelihood estimators and likelihood ratio tests under nonstandard
+conditions. \emph{Journal of the American Statistical Association}, 82(398),
+605-610.
 }

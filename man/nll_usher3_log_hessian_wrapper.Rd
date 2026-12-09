@@ -9,7 +9,8 @@ nll_usher3_log_hessian_wrapper(
   ageVect,
   illVect,
   x0 = 0,
-  x_cut = Inf
+  x_cut = Inf,
+  mortality_model = "siler"
 )
 }
 \arguments{
@@ -23,6 +24,8 @@ nll_usher3_log_hessian_wrapper(
 
 \item{x_cut}{The age at which the well-to-ill transition hazard becomes
 zero [default: Inf]}
+
+\item{mortality_model}{Baseline mortality specification}
 }
 \value{
 The negative log-likelihood value

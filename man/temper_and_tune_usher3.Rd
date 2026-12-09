@@ -17,16 +17,17 @@ temper_and_tune_usher3(
   miniter = 1,
   maxiter = 1000,
   report_period = 50,
-  use_gompertz = FALSE,
+  mortality_model = c("siler", "gompertz_makeham", "gompertz"),
   tune = TRUE,
   control = list(maxit = 10000, reltol = 1e-12, abstol = 1e-12),
   ...
 )
 }
 \arguments{
-\item{th0}{The initial parameter vector with the ordering [k1, k2, b_siler]
-where b_siler uses the demohaz parameterization of the Siler hazard (see
-Siler documentation)}
+\item{th0}{The initial parameter vector matching \code{mortality_model} (or a
+full 7-element Siler vector \code{[k1, k2, b1, b2, b3, b4, b5]}, which is
+automatically subsetted for reduced models). All active starting values
+must be finite and strictly positive.}
 
 \item{verbose}{Whether to print verbose output [default: FALSE]}
 
@@ -49,12 +50,13 @@ Siler documentation)}
 
 \item{report_period}{The reporting period for verbose output [default: 50]}
 
-\item{use_gompertz}{Whether to use Gompertz-Makeham mortality [default: FALSE]}
+\item{mortality_model}{Baseline mortality specification: one of
+\code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.}
 
 \item{tune}{Whether to perform Nelder-Mead tuning after tempering [default: TRUE]}
 
-\item{control}{Control parameters for optim() when tune=TRUE 
-[default: list(maxit = 10000, reltol = 1e-12, abstol = 1e-12)]. 
+\item{control}{Control parameters for optim() when tune=TRUE
+[default: list(maxit = 10000, reltol = 1e-12, abstol = 1e-12)].
 See ?optim for available options.}
 
 \item{...}{Additional arguments passed to the objective function
@@ -66,7 +68,8 @@ and x_cut (age cutoff for transitions, default Inf)}
 A list with components:
   \describe{
     \item{obj_fun}{The objective function used (nll_usher3_optim_wrapper)}
-    \item{th0}{The initial parameter vector}
+    \item{th0}{The initial parameter vector (after subsetting if applicable)}
+    \item{mortality_model}{The baseline mortality model used}
     \item{optional_inputs}{List of optional arguments used}
     \item{temper}{Full output from par_temper}
     \item{th_temper}{Best parameter vector from tempering (natural scale)}
@@ -76,12 +79,15 @@ A list with components:
   }
 }
 \description{
-If the flag use_gompertz is True, then the infant mortality hazard is
-assumed to be zero and the parameter vector, th0, should only have five
-terms (k1, k2, and three mortality parameters). If necessary, th0 is subset
-from 7 to 5 terms if use_gompertz is TRUE. If the scaling matrix,
-prop_scale_mat, is specified when use_gompertz is True its dimensions must
-match the reduced length of the parameter vector.
+Supports three baseline mortality specifications via \code{mortality_model}:
+\code{"siler"} (7 parameters: \code{[k1, k2, b1, b2, b3, b4, b5]}),
+\code{"gompertz_makeham"} (5 parameters: \code{[k1, k2, b3, b4, b5]}, setting
+infant mortality to zero), and \code{"gompertz"} (4 parameters:
+\code{[k1, k2, b4, b5]}, setting infant and Makeham mortality to zero). For
+the reduced models, \code{th0} may be passed either at the reduced length or
+as a full 7-element Siler vector (which is automatically subsetted to the
+active slots). If \code{prop_scale_mat} is specified, its row count must
+match the active parameter length.
 }
 \details{
 Fitting proceeds in two stages, both operating on the log-transformed

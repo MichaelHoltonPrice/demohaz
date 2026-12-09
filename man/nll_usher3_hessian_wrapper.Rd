@@ -4,7 +4,14 @@
 \alias{nll_usher3_hessian_wrapper}
 \title{Wrapper function for the negative log-likelihood of the Usher 3 model}
 \usage{
-nll_usher3_hessian_wrapper(paramVect, ageVect, illVect, x0 = 0, x_cut = Inf)
+nll_usher3_hessian_wrapper(
+  paramVect,
+  ageVect,
+  illVect,
+  x0 = 0,
+  x_cut = Inf,
+  mortality_model = "siler"
+)
 }
 \arguments{
 \item{paramVect}{The parameter vector for the Usher illness-death model}
@@ -17,6 +24,8 @@ nll_usher3_hessian_wrapper(paramVect, ageVect, illVect, x0 = 0, x_cut = Inf)
 
 \item{x_cut}{The age at which the well-to-ill transition hazard becomes
 zero [default: Inf]}
+
+\item{mortality_model}{Baseline mortality specification}
 }
 \value{
 The negative log-likelihood value

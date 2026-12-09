@@ -207,17 +207,24 @@ test_that("usher3_errors returns viable standard errors, z-scores, and p-values"
   expect_true(is.data.frame(errors))
   expect_equal(nrow(errors), 7)
   expect_true(all(c("Estimate", "StandErr", "z", "pval", "against", "sideAdj") %in% names(errors)))
-  expect_equal(rownames(errors), c('k1', 'k2', 'a1', 'b1', 'a2', 'a3', 'b3'))
-  
+  expect_equal(rownames(errors), c("k1", "k2", "b1", "b2", "b3", "b4", "b5"))
+
   # Standard errors should be real (not NaN)
   expect_false(anyNA(errors$StandErr))
-  
-  # z-scores and p-values should be finite
-  expect_true(all(is.finite(errors$z)))
-  expect_true(all(is.finite(errors$pval)))
-  
-  # Null hypotheses: k1=0, k2=1, all others=0
-  expect_equal(errors$against, c(0, 1, 0, 0, 0, 0, 0))
+
+  # Natural-scale Siler tests k2 (against 1, two-sided) and b3 (against 0,
+  # one-sided); all other rows have NA for against, sideAdj, z, and pval.
+  expect_equal(errors$against, c(NA_real_, 1, NA_real_, NA_real_, 0, NA_real_, NA_real_))
+  expect_equal(errors$sideAdj, c(NA_real_, 2, NA_real_, NA_real_, 1, NA_real_, NA_real_))
+  expect_true(is.finite(errors["k2", "z"]))
+  expect_true(is.finite(errors["k2", "pval"]))
+  expect_equal(errors["k2", "pval"], 2 * pnorm(-abs(errors["k2", "z"])))
+  expect_true(is.finite(errors["b3", "z"]))
+  expect_true(is.finite(errors["b3", "pval"]))
+  expect_equal(errors["b3", "pval"], pnorm(-errors["b3", "z"]))
+  untestable <- c("k1", "b1", "b2", "b4", "b5")
+  expect_true(all(is.na(errors[untestable, "z"])))
+  expect_true(all(is.na(errors[untestable, "pval"])))
 })
 
 test_that("temper_and_tune_usher3 with tune=FALSE returns viable results (tempering only)", {
@@ -277,53 +284,66 @@ b0_full <- c(0.175,
 th0_full <- c(2e-2, 1.2, b0_full)  # Length 7
 
 test_that("nll_usher3 handles Gompertz-Makeham mortality correctly", {
-  nll_gompertz <- nll_usher3(th0_gompertz, x, ill)
+  nll_gompertz <- nll_usher3(th0_gompertz, x, ill,
+                             mortality_model = "gompertz_makeham")
   expect_true(is.numeric(nll_gompertz) && length(nll_gompertz) == 1)
   expect_false(is.infinite(nll_gompertz))
 
   theta_invalid <- c(-0.1, 1.5, 0.2, 1.3, 0.4)
-  expect_equal(nll_usher3(theta_invalid, x, ill), Inf)
+  expect_equal(
+    nll_usher3(theta_invalid, x, ill, mortality_model = "gompertz_makeham"),
+    Inf
+  )
 
   ill_with_na <- c(0, NA, 1, NA, 0)
-  nll_with_na <- nll_usher3(th0_gompertz, x, ill_with_na)
+  nll_with_na <- nll_usher3(th0_gompertz, x, ill_with_na,
+                            mortality_model = "gompertz_makeham")
   expect_true(is.numeric(nll_with_na) && length(nll_with_na) == 1)
   expect_true(is.finite(nll_with_na))
 })
 
-test_that("temper_and_tune_usher3 with tune=FALSE handles use_gompertz = TRUE correctly", {
-  results_gompertz <- temper_and_tune_usher3(th0 = th0_gompertz, x = x,
-                                    ill = ill, use_gompertz = TRUE, tune = FALSE)
+test_that("temper_and_tune_usher3 with tune=FALSE handles mortality_model = 'gompertz_makeham' correctly", {
+  results_gompertz <- temper_and_tune_usher3(
+    th0 = th0_gompertz, x = x, ill = ill,
+    mortality_model = "gompertz_makeham", tune = FALSE
+  )
   expect_true(is.list(results_gompertz))
-  expect_true(all(c("obj_fun", "th0", "optional_inputs", "temper",
-                    "th_temper", "th") %in% names(results_gompertz)))
-  
+  expect_true(all(c("obj_fun", "th0", "mortality_model", "optional_inputs",
+                    "temper", "th_temper", "th") %in% names(results_gompertz)))
+  expect_equal(results_gompertz$mortality_model, "gompertz_makeham")
+
   # Should not contain optim_result when tune=FALSE
   expect_false("optim_result" %in% names(results_gompertz))
 
   th_temper <- results_gompertz$th_temper
   th <- results_gompertz$th
-  expect_equal(length(th), 5, 
-               info = "'th' should have length 5 when use_gompertz = TRUE")
+  expect_equal(length(th), 5,
+               info = "'th' should have length 5 for mortality_model = 'gompertz_makeham'")
   expect_false(all(th == th0_gompertz))
   expect_false(all(th_temper == th0_gompertz))
-  expect_true(all(th == th_temper), 
+  expect_true(all(th == th_temper),
               info = "'th' should match 'th_temper' when tune=FALSE")
   expect_false(anyNA(th))
   expect_false(anyNA(th_temper))
 })
 
 test_that("temper_and_tune_usher3 adjusts parameter vector length correctly", {
-  results_adjusted <- temper_and_tune_usher3(th0 = th0_full, x = x, ill = ill,
-                                    use_gompertz = TRUE, tune = FALSE)
+  results_adjusted <- temper_and_tune_usher3(
+    th0 = th0_full, x = x, ill = ill,
+    mortality_model = "gompertz_makeham", tune = FALSE
+  )
   adjusted_th0 <- results_adjusted$th0
   expect_equal(length(adjusted_th0), 5)
   expected_th0_adjusted <- th0_full[c(1, 2, 5, 6, 7)]
   expect_equal(adjusted_th0, expected_th0_adjusted, tolerance = 1e-8)
 })
 
-test_that("nll_usher3 checks negative parameters with varying lengths", {
+test_that("nll_usher3 checks negative parameters across mortality models", {
   theta_negative <- c(0.02, 1.2, -0.01, 0.05, 0.1)
-  expect_equal(nll_usher3(theta_negative, x, ill), Inf)
+  expect_equal(
+    nll_usher3(theta_negative, x, ill, mortality_model = "gompertz_makeham"),
+    Inf
+  )
 
   theta_negative_full <- c(0.02, 1.2, 0.1, 0.2, -0.01, 0.05, 0.1)
   expect_equal(nll_usher3(theta_negative_full, x, ill), Inf)
@@ -331,15 +351,18 @@ test_that("nll_usher3 checks negative parameters with varying lengths", {
 
 test_that("temper_and_tune_usher3 errors with incorrect th0 length", {
   th0_incorrect <- c(0.02, 1.2, 0.1, 0.2, 0.3, 0.4)
-  expect_error(temper_and_tune_usher3(th0 = th0_incorrect, x = x, ill = ill,
-                             use_gompertz = TRUE),
-               "th0 should have length 5 or 7 if use_gompertz is TRUE")
+  expect_error(
+    temper_and_tune_usher3(th0 = th0_incorrect, x = x, ill = ill,
+                           mortality_model = "gompertz_makeham"),
+    "expected length 5 or 7 for mortality_model = 'gompertz_makeham'"
+  )
 })
 
-test_that("temper_and_tune_usher3 defaults correctly when use_gompertz = FALSE", {
-  expect_error(temper_and_tune_usher3(th0 = th0_gompertz, x = x, ill = ill,
-                             use_gompertz = FALSE),
-               "th0 should have length 7")
+test_that("temper_and_tune_usher3 defaults to mortality_model = 'siler'", {
+  expect_error(
+    temper_and_tune_usher3(th0 = th0_gompertz, x = x, ill = ill),
+    "expected length 7 for mortality_model = 'siler'"
+  )
 })
 
 # Tests for tuning functionality (tune=TRUE)
@@ -421,23 +444,26 @@ test_that("temper_and_tune_usher3 uses tune=TRUE by default", {
               info = "th_bar should be present when tune is not specified (default=TRUE)")
 })
 
-test_that("temper_and_tune_usher3 with tune=TRUE and use_gompertz=TRUE works correctly", {
+test_that("temper_and_tune_usher3 with tune=TRUE and mortality_model='gompertz_makeham' works correctly", {
   x <- c(10, 20, 30, 40, 50)
   ill <- c(0, 1, 0, 1, 0)
-  
-  results <- temper_and_tune_usher3(th0 = th0_gompertz, x = x, ill = ill,
-                                    use_gompertz = TRUE, tune = TRUE, num_cyc = 2)
-  
+
+  results <- temper_and_tune_usher3(
+    th0 = th0_gompertz, x = x, ill = ill,
+    mortality_model = "gompertz_makeham", tune = TRUE, num_cyc = 2
+  )
+
   # Check that results contain tuning components
   expect_true("optim_result" %in% names(results))
   expect_true("th_bar" %in% names(results))
-  
+  expect_equal(results$mortality_model, "gompertz_makeham")
+
   # Check that parameter length is maintained (5 for Gompertz-Makeham)
   expect_equal(length(results$th), 5,
-               info = "th should have length 5 with use_gompertz=TRUE")
+               info = "th should have length 5 with mortality_model='gompertz_makeham'")
   expect_equal(length(results$th_bar), 5,
-               info = "th_bar should have length 5 with use_gompertz=TRUE")
-  
+               info = "th_bar should have length 5 with mortality_model='gompertz_makeham'")
+
   # Check optimization was performed
   expect_true(results$optim_result$counts["function"] > 0)
   expect_false(anyNA(results$th))
@@ -498,14 +524,16 @@ test_that("nll_usher3 handles both full and reduced parameter vectors", {
   expect_true(is.numeric(nll_full) && length(nll_full) == 1)
   expect_false(is.infinite(nll_full))
 
-  nll_reduced <- nll_usher3(th0_gompertz, x, ill)
+  nll_reduced <- nll_usher3(th0_gompertz, x, ill,
+                            mortality_model = "gompertz_makeham")
   expect_true(is.numeric(nll_reduced) && length(nll_reduced) == 1)
   expect_false(is.infinite(nll_reduced))
 })
 
 test_that("nll_usher3 handles x0 parameter correctly", {
   x0 <- 5
-  nll_x0 <- nll_usher3(th0_gompertz, x, ill, x0 = x0)
+  nll_x0 <- nll_usher3(th0_gompertz, x, ill, x0 = x0,
+                       mortality_model = "gompertz_makeham")
   expect_true(is.numeric(nll_x0) && length(nll_x0) == 1)
   expect_false(is.infinite(nll_x0))
 })

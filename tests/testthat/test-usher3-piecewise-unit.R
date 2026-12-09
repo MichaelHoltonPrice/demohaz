@@ -445,7 +445,8 @@ test_that("nll_usher3 with x_cut supports Gompertz-Makeham", {
                     log(0.917 * 0.1 / (0.075 * 0.001)) / (0.917 * 0.1),
                     0.917 * 0.1)
   
-  nll_gm <- nll_usher3(th0_gompertz, x, ill, x0, x_cut)
+  nll_gm <- nll_usher3(th0_gompertz, x, ill, x0, x_cut,
+                       mortality_model = "gompertz_makeham")
   
   expect_true(is.finite(nll_gm))
   expect_true(nll_gm > 0)
@@ -616,13 +617,15 @@ test_that("usher3_errors works with log_transform = TRUE", {
   
   # Only log_k2 has a testable null hypothesis (k2 = 1, i.e. log_k2 = 0)
   expect_equal(errors_log["log_k2", "against"], 0)
+  expect_equal(errors_log["log_k2", "sideAdj"], 2)
   expect_false(is.na(errors_log["log_k2", "z"]))
   expect_false(is.na(errors_log["log_k2", "pval"]))
   
-  # All other parameters should have NA for against, z, and pval
+  # All other parameters should have NA for against, sideAdj, z, and pval
   # (null of param = 0 is log(0) = -Inf, not a meaningful Wald test)
-  untestable <- c("log_k1", "log_a1", "log_b1", "log_a2", "log_a3", "log_b3")
+  untestable <- c("log_k1", "log_b1", "log_b2", "log_b3", "log_b4", "log_b5")
   expect_true(all(is.na(errors_log[untestable, "against"])))
+  expect_true(all(is.na(errors_log[untestable, "sideAdj"])))
   expect_true(all(is.na(errors_log[untestable, "z"])))
   expect_true(all(is.na(errors_log[untestable, "pval"])))
   
@@ -778,8 +781,10 @@ test_that("temper_and_tune_usher3 with x_cut, Gompertz-Makeham, and tune=FALSE w
                     0.917 * 0.1)
   
   # Test with very few cycles, tuning disabled
-  results <- temper_and_tune_usher3(th0_gompertz, x = x, ill = ill, num_cyc = 2,
-                           use_gompertz = TRUE, x_cut = x_cut, tune = FALSE)
+  results <- temper_and_tune_usher3(
+    th0_gompertz, x = x, ill = ill, num_cyc = 2,
+    mortality_model = "gompertz_makeham", x_cut = x_cut, tune = FALSE
+  )
   
   expect_true(is.list(results))
   expect_equal(length(results$th), 5)
@@ -842,18 +847,20 @@ test_that("temper_and_tune_usher3 with tune=TRUE, x_cut, and Gompertz-Makeham wo
                     0.917 * 0.1)
   
   # Test with tuning enabled
-  results <- temper_and_tune_usher3(th0_gompertz, x = x, ill = ill, num_cyc = 2,
-                           use_gompertz = TRUE, x_cut = x_cut, tune = TRUE)
-  
+  results <- temper_and_tune_usher3(
+    th0_gompertz, x = x, ill = ill, num_cyc = 2,
+    mortality_model = "gompertz_makeham", x_cut = x_cut, tune = TRUE
+  )
+
   # Check tuning components are present
   expect_true("optim_result" %in% names(results))
   expect_true("th_bar" %in% names(results))
-  
+
   # Check parameter length is maintained
   expect_equal(length(results$th), 5,
-               info = "th should have length 5 with use_gompertz=TRUE")
+               info = "th should have length 5 with mortality_model='gompertz_makeham'")
   expect_equal(length(results$th_bar), 5,
-               info = "th_bar should have length 5 with use_gompertz=TRUE")
+               info = "th_bar should have length 5 with mortality_model='gompertz_makeham'")
   
   # Check optimization was performed
   expect_true(results$optim_result$counts["function"] > 0)

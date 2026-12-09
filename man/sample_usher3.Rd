@@ -13,15 +13,17 @@ sample_usher3(
   infant_prop = NA,
   area_tol = 1e-06,
   x0 = 0,
-  x_cut = Inf
+  x_cut = Inf,
+  mortality_model = c("siler", "gompertz_makeham", "gompertz")
 )
 }
 \arguments{
 \item{N}{The number of samples to generate.}
 
-\item{th}{The parameter vector with ordering [k1, k2, b_siler], where
-b_siler is the five-parameter Siler mortality vector (see
-\code{\link{hsiler}}).}
+\item{th}{The parameter vector matching \code{mortality_model}:
+\code{[k1, k2, b1, b2, b3, b4, b5]} for \code{"siler"} (length 7),
+\code{[k1, k2, b3, b4, b5]} for \code{"gompertz_makeham"} (length 5), or
+\code{[k1, k2, b4, b5]} for \code{"gompertz"} (length 4).}
 
 \item{dx}{The grid spacing used to evaluate and validate the densities.
 Must be small enough that rho1 + rho2 integrates to 1 within area_tol.}
@@ -42,6 +44,9 @@ to 1 [default: 1e-6]. An error is thrown if the check fails.}
 \item{x_cut}{The age at which the well-to-ill transition hazard becomes
 zero [default: Inf]. When x_cut = Inf, this reduces to the standard
 constant hazard model.}
+
+\item{mortality_model}{Baseline mortality specification: one of
+\code{"siler"} (default), \code{"gompertz_makeham"}, or \code{"gompertz"}.}
 }
 \value{
 A list with components:
